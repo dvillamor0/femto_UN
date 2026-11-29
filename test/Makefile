@@ -1,48 +1,207 @@
-# Suite de verificación femto_UN  (RTL = commit f15fccd, el silicio fabricado)
-#   make unit | integration | functional | e2e | acceptance | all
-#   MEM_PROFILE=standard (memorias SPI estándar, por defecto) | silicon_aware (workaround)
-# Por defecto (y en CI / Tiny Tapeout) solo se corren las pruebas de aceptacion.
-.DEFAULT_GOAL := acceptance
-SRC      ?= $(abspath $(CURDIR)/../src)
-PROFILE  ?= $(or $(MEM_PROFILE),standard)
 export PATH := $(HOME)/opt/iverilog-12/bin:$(PATH)
-export MEM_PROFILE := $(PROFILE)
-export PYTHONPATH  := $(CURDIR)/lib:$(CURDIR)/unit:$(CURDIR)/integration:$(CURDIR)/functional:$(CURDIR)/e2e:$(CURDIR)/acceptance:$(CURDIR)/hw:$(CURDIR)/tools
-# Banco de registros = macro SRAM: wrapper + modelo funcional (macros/, OpenRAM o el de sustitución)
-MACRO_SIM = $(abspath $(SRC)/../macros)/sky130_sram_32x32_1rw1r.v
-RF_SRC    = $(SRC)/femto_regfile_sram.v $(MACRO_SIM)
-SOC_SRC  = $(SRC)/femto.v $(SRC)/femtorv32_quark.v $(RF_SRC) $(SRC)/perip_uart.v $(SRC)/uart.v $(SRC)/MappedSPIMultidrop.v
-MD_SRC   = $(SRC)/MappedSPIMultidrop.v
-RES      = $(CURDIR)/results/$(PROFILE)
 
-# $(call RUN,nombre,toplevel,modulo,fuentes,args-extra)
-define RUN
-@mkdir -p $(RES)
-SIM_BUILD=sim_build/$(1) TOPLEVEL=$(2) COCOTB_TEST_MODULES=$(3) VERILOG_SOURCES="$(4)" \
-  COMPILE_ARGS="$(5)" COCOTB_RESULTS_FILE=$(RES)/$(1).xml $(MAKE) -f Makefile.sim || true
+TT_TOOLS = tt
+TT_TOOL = $(TT_TOOLS)/tt_tool.py
+PDK_ROOT ?= $(HOME)/.volare
+PDK ?= sky130A
+IMAGE = localhost/femto-librelane:2.4.2
+PROJECT_ROOT = $(CURDIR)
+
+.PHONY: all user-config harden submission clean test ram ram-setup ram-build version fpga-synth fpga-pnr fpga-bit fpga-bit-gl fpga-prog fpga-prog-gl fpga-flash fpga-flash-gl fpga-fw fpga-clean
+
+all: user-config harden submission
+
+user-config:
+	podman run --rm \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-v "$(PDK_ROOT):/pdk:ro" \
+		-e PDK_ROOT=/pdk -e PDK="$(PDK)" \
+		-e HOME=/tmp/container-home \
+		-w /work "$(IMAGE)" \
+		python3 $(TT_TOOL) --create-user-config --no-docker
+
+harden:
+	podman run --rm \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-v "$(PDK_ROOT):/pdk:ro" \
+		-e PDK_ROOT=/pdk -e PDK="$(PDK)" \
+		-e HOME=/tmp/container-home \
+		-w /work "$(IMAGE)" \
+		python3 $(TT_TOOL) --harden --no-docker
+
+submission:
+	podman run --rm \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-v "$(PDK_ROOT):/pdk:ro" \
+		-e PDK_ROOT=/pdk -e PDK="$(PDK)" \
+		-e HOME=/tmp/container-home \
+		-w /work "$(IMAGE)" \
+		python3 $(TT_TOOL) --create-tt-submission --no-docker
+	cp ./tt_submission/tt_um_femto.v .
+
+clean: fpga-clean
+	rm -rf ./runs ./tt-submission
+
+# ---------------------------------------------------------------------------
+# Macros OpenRAM:   make ram                      -> las tres
+#                   make ram ramreg               -> banco de registros (1RW1R)
+#                   make ram ramstack miniram     -> cualquier combinacion de ramreg|ramstack|miniram
+# Resultado: .v/.lef/.gds/.lib copiados a macros/ (el .v reemplaza al modelo de sustitucion).
+# Requiere el submodulo openram/ (git submodule update --init openram) y nix; la primera vez
+# `make ram-setup` (descarga el PDK sky130 que usa OpenRAM). ramreg/ramstack/miniram no son
+# targets reales: `%: @:` se los traga, igual que en `make test <modulo>`.
+# ---------------------------------------------------------------------------
+OPENRAM_DIR  ?= $(CURDIR)/openram
+RAM_BUILD    ?= $(CURDIR)/build/openram
+RAM_ALL       = ramreg ramstack miniram
+# Entorno de OpenRAM: `nix develop` si nix existe (tambien se busca en los directorios habituales
+# de nix, que un /bin/sh no interactivo no tiene en el PATH). Sin nix se usa el entorno ACTUAL
+# (venv/conda con las dependencias de OpenRAM ya activo). Forzar:  make ram OPENRAM_RUN=
+export PATH := $(PATH):/nix/var/nix/profiles/default/bin:$(HOME)/.nix-profile/bin
+OPENRAM_RUN ?= $(if $(shell command -v nix 2>/dev/null),nix develop $(OPENRAM_DIR) --command,)
+RAM_CFG_ramreg   = sram_32x32_1rw1r_config.py
+RAM_OUT_ramreg   = sky130_sram_32x32_1rw1r
+RAM_CFG_ramstack = sram_stackram_config.py
+RAM_OUT_ramstack = sky130_sram_stack_32x32
+RAM_CFG_miniram  = sram_miniram_config.py
+RAM_OUT_miniram  = sky130_sram_miniram_32x32
+
+ram:
+	$(MAKE) ram-build RAMS="$(or $(filter-out ram,$(MAKECMDGOALS)),$(RAM_ALL))"
+
+ram-setup:
+	git submodule update --init openram
+	cd $(OPENRAM_DIR) && $(if $(OPENRAM_RUN),nix develop --command) bash -c "make sky130-pdk sky130-install"
+
+define NL
+
+
 endef
 
-.PHONY: hw hwdbg flashdbg all unit unit-quark unit-regfile unit-multidrop unit-uart integration integration-isa functional e2e acceptance clean report
-all: unit integration integration-isa functional e2e acceptance report
+define RAM_RECIPE
+	@echo "==> OpenRAM: $(1) ($(RAM_OUT_$(1)))"
+	@mkdir -p $(RAM_BUILD)/$(1)
+	cd $(RAM_BUILD)/$(1) && $(OPENRAM_RUN) bash -c \
+	  "export OPENRAM_HOME=$(OPENRAM_DIR)/compiler OPENRAM_TECH=$(OPENRAM_DIR)/technology; \
+	   export PYTHONPATH=\$$OPENRAM_HOME:\$$OPENRAM_HOME/modules:\$$PYTHONPATH; \
+	   python3 $(OPENRAM_DIR)/sram_compiler.py $(CURDIR)/open_ram/$(RAM_CFG_$(1))"
+	cp $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).v \
+	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).lef \
+	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).gds \
+	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1))_TT_1p8V_25C.lib macros/
+endef
 
-unit: unit-quark unit-regfile unit-multidrop unit-uart
-unit-quark:       ; $(call RUN,unit_quark,FemtoRV32,test_unit_quark,$(SRC)/femtorv32_quark.v $(RF_SRC),-DBENCH)
-unit-regfile:     ; $(call RUN,unit_regfile,femto_regfile_sram,test_unit_regfile,$(RF_SRC),)
-unit-multidrop:  ; $(call RUN,unit_multidrop,MappedSPIMultidrop,test_unit_multidrop,$(MD_SRC),)
-unit-uart:        ; $(call RUN,unit_uart,peripheral_uart,test_unit_uart,$(SRC)/perip_uart.v $(SRC)/uart.v,-Pperipheral_uart.clk_freq=25000000 -Pperipheral_uart.baud=115200)
-integration:      ; $(call RUN,integration,tt_um_femto,test_integration,$(SOC_SRC),)
-integration-isa:  ; $(call RUN,integration,tt_um_femto,test_integration_isa,$(SOC_SRC),)
-functional:       ; $(call RUN,functional,tt_um_femto,test_functional,$(SOC_SRC),)
-e2e:              ; $(call RUN,e2e,tt_um_femto,test_e2e,$(SOC_SRC),)
-acceptance:       ; $(call RUN,acceptance,tt_um_femto,test_acceptance,$(SOC_SRC),)
-report:           ; python3 tools/report.py $(RES)
-clean:            ; rm -rf sim_build __pycache__ */__pycache__ results
+ram-build:
+	$(if $(filter-out $(RAM_ALL),$(RAMS)),$(error macro desconocida: $(filter-out $(RAM_ALL),$(RAMS)); usar: $(RAM_ALL)))
+	$(foreach r,$(RAMS),$(call RAM_RECIPE,$(r))$(NL))
 
-# utilidad de depuración:  make dbg MOD=explore_soc
-dbg:           ; $(call RUN,dbg,tt_um_femto,$(MOD),$(SOC_SRC),)
+.PHONY: test
 
-# co-simulación con el emulador RTL (workaround del silicio f15fccd con flash/RAM en pines separados):
-# NO aplica al diseño con multidrop (pines distintos); se conserva sólo como referencia histórica.
-hw:            ; $(call RUN,hw_emulator,tb_soc_emu,test_hw_emulator,$(SOC_SRC) $(CURDIR)/hw/silicon_spi_mem.v $(CURDIR)/hw/tb_soc_emu.v,)
-hwdbg:         ; $(call RUN,hwdbg,tb_soc_emu,$(MOD),$(SOC_SRC) $(CURDIR)/hw/silicon_spi_mem.v $(CURDIR)/hw/tb_soc_emu.v,)
-flashdbg:      ; $(call RUN,flashdbg,MappedSPIFlash,$(MOD),$(SRC)/MappedSPIFlash.v,)
+test:
+	$(MAKE) -C test $(filter-out test,$(MAKECMDGOALS))
+
+%:
+	@:
+
+version:
+	which iverilog
+	iverilog -V | head -n 1
+	which vvp
+	vvp -V | head -n 1
+
+# ----------------------------------------------------------------------------
+# FPGA: Colorlight i9 v7.2 (Lattice ECP5 LFE5U-45F-6BG381C)
+#
+# Dos orígenes del diseño (mismo wrapper config/top_fpga.v, sin tocar tt_um_femto):
+#   RTL        make fpga-bit      -> src/femto.v y compañia           build/fpga_rtl/
+#   NETLIST    make fpga-bit-gl   -> ./tt_um_femto.v (generado por TT)  build/fpga_gl/
+#
+#   make fpga-prog[-gl]   carga el bitstream en SRAM (volatil, se pierde al apagar)
+#   make fpga-flash[-gl]  graba el bitstream en la W25Q64 (offset 0, persistente)
+#   make fpga-fw FW=x.bin graba el firmware en la W25Q64 en FW_OFFSET (0x400000)
+#
+# Variables:
+#   FW_OFFSET=0x400000 | 0   0 => firmware en el offset 0 (el bitstream se carga solo por JTAG)
+#   LED_ACTIVE_HIGH=1        el LED de L2 enciende con nivel alto (por defecto, activo en bajo)
+#   NETLIST=ruta.v           netlist alterna (por defecto ./tt_um_femto.v)
+#   FPGA_CABLE=<cable>       p. ej. ft232, ft2232, digilent... (por defecto el de la placa: cmsisdap)
+# Herramientas: yosys, nextpnr-ecp5, ecppack (prjtrellis), openFPGALoader.
+# ----------------------------------------------------------------------------
+FPGA_TOP     = top_fpga
+FPGA_LPF     = config/colorlight_i9.lpf
+FPGA_DEVICE  = --45k --package CABGA381 --speed 6
+FPGA_FREQ    = 25
+# El RTL tiene un lazo combinacional (MappedSPIMultidrop <-> CPU.writeBack/aluWr): sin
+# --ignore-loops nextpnr aborta el analisis de timing.
+FPGA_PNR_OPT = --ignore-loops
+FPGA_BOARD   = colorlight-i9
+FPGA_CABLE  ?=
+FPGA_LOADER  = openFPGALoader -b $(FPGA_BOARD) $(if $(FPGA_CABLE),-c $(FPGA_CABLE))
+
+FW_OFFSET   ?= 0x400000
+LED_ACTIVE_HIGH ?= 0
+NETLIST     ?= tt_um_femto.v
+FW          ?= test/firmware/hello.bin
+
+FPGA_DEFS    = $(if $(filter 0 0x0 0x00000000,$(FW_OFFSET)),-DFW_AT_ZERO) \
+               $(if $(filter 1,$(LED_ACTIVE_HIGH)),-DLED_ACTIVE_HIGH)
+
+# Fuentes comunes del wrapper
+FPGA_WRAP    = config/top_fpga.v config/flash_qe_init.v
+
+# RTL: el banco de registros usa la macro OpenRAM en ASIC; en FPGA se sustituye por un modelo
+# sintetizable con la misma interfaz (config/sky130_sram_32x32_1rw1r_fpga.v).
+FPGA_RAM_FPGA = config/sky130_sram_32x32_1rw1r_fpga.v config/sky130_sram_miniram_32x32_fpga.v \
+                config/sky130_sram_stack_32x32_fpga.v
+FPGA_SRC_RTL = src/femto.v src/femtorv32_quark.v src/femto_regfile_sram.v \
+               src/femto_miniram.v src/femto_stackram.v $(FPGA_RAM_FPGA) src/perip_uart.v src/uart.v \
+               src/MappedSPIMultidrop.v $(FPGA_WRAP)
+# NETLIST: celdas sky130 (modelos funcionales generados de la propia netlist) + la macro de la
+# SRAM sustituida por el modelo FPGA (si la netlist la trae como caja negra).
+FPGA_SRC_GL  = $(NETLIST) config/sky130_cells_fpga.v \
+               $(FPGA_RAM_FPGA) $(FPGA_WRAP)
+
+# $(call FPGA_RULES,dir,fuentes,defines-extra,opciones-synth_ecp5)
+define FPGA_RULES
+$(1)/$(FPGA_TOP).json: $(2) $(MAKEFILE_LIST)
+	@mkdir -p $(1)
+	yosys -q -l $(1)/yosys.log \
+		-p "read_verilog -sv $(FPGA_DEFS) $(3) $(2); synth_ecp5 $(4) -top $(FPGA_TOP) -json $$@"
+
+$(1)/$(FPGA_TOP).config: $(1)/$(FPGA_TOP).json $(FPGA_LPF)
+	nextpnr-ecp5 $(FPGA_DEVICE) --freq $(FPGA_FREQ) $(FPGA_PNR_OPT) \
+		--json $$< --lpf $(FPGA_LPF) --textcfg $$@ --log $(1)/nextpnr.log
+
+$(1)/$(FPGA_TOP).bit: $(1)/$(FPGA_TOP).config
+	ecppack --compress $$< $$@
+endef
+
+$(eval $(call FPGA_RULES,build/fpga_rtl,$(FPGA_SRC_RTL),,))
+# La netlist (puertas sky130) no cierra 25 MHz con el mapeo por defecto (21 MHz); con abc9 si (~25.7 MHz).
+$(eval $(call FPGA_RULES,build/fpga_gl,$(FPGA_SRC_GL),,-abc9))
+
+# Los modelos de celdas se regeneran si cambia la netlist
+config/sky130_cells_fpga.v: $(NETLIST) tools/gen_sky130_cells.py
+	python3 tools/gen_sky130_cells.py $(NETLIST) > $@
+
+fpga-synth: build/fpga_rtl/$(FPGA_TOP).json
+fpga-pnr:   build/fpga_rtl/$(FPGA_TOP).config
+fpga-bit:   build/fpga_rtl/$(FPGA_TOP).bit
+fpga-bit-gl: build/fpga_gl/$(FPGA_TOP).bit
+
+fpga-prog: build/fpga_rtl/$(FPGA_TOP).bit
+	$(FPGA_LOADER) $<
+fpga-prog-gl: build/fpga_gl/$(FPGA_TOP).bit
+	$(FPGA_LOADER) $<
+fpga-flash: build/fpga_rtl/$(FPGA_TOP).bit
+	$(FPGA_LOADER) -f $<
+fpga-flash-gl: build/fpga_gl/$(FPGA_TOP).bit
+	$(FPGA_LOADER) -f $<
+
+# Firmware (.bin crudo) -> W25Q64 en FW_OFFSET. No toca el bitstream (esta en 0..~0.4 MB).
+fpga-fw:
+	@test -f "$(FW)" || { echo "No existe FW=$(FW)"; exit 1; }
+	$(FPGA_LOADER) -f --file-type raw --offset $(FW_OFFSET) --verify $(FW)
+
+fpga-clean:
+	rm -rf ./build ./abc.history

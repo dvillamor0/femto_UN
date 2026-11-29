@@ -280,3 +280,30 @@ async def test_f15_power_up_state_is_not_zero(dut):
         await soc.run_to_halt(h, 60000)
         vals.append(soc.reg(20))
     assert vals[0] != vals[1], "registros iguales en 2 arranques: no se está modelando el estado indeterminado"
+
+
+@cocotb.test()
+async def test_f40_miniram_word_and_subword(dut):
+    """Mini RAM (0x20000): sw/lw, sb/sh y lectura fuera de los 128 B (debe dar 0)."""
+    p = new_prog()
+    p.emit(li(10, 0x20000), li(11, 0x01020304), S("sw", 11, 10, 0), li(12, 0x7F), S("sb", 12, 10, 3),
+           L("lw", 13, 10, 0), li(15, 0x1234), S("sh", 15, 10, 4), L("lhu", 16, 10, 4), L("lbu", 17, 10, 1),
+           li(18, 0x20080), L("lw", 19, 18, 0))
+    h = halt_loop(p)
+    soc = await boot(dut, p)
+    await soc.run_to_halt(h, 3_000_000)
+    got = (soc.reg(13), soc.reg(16), soc.reg(17), soc.reg(19))
+    assert got == (0x7F020304, 0x1234, 0x03, 0), f"{tuple(hex(g) for g in got)}"
+
+
+@cocotb.test()
+async def test_f41_stackram_push_pop(dut):
+    """RAM de pila (0x30000..0x3007F): sp en el tope, sw/lw con addi sp, y no toca la SPI RAM."""
+    p = new_prog()
+    p.emit(li(2, 0x30080), I("addi", 2, 2, -8), li(5, 0xDEADBEEF), li(6, 0x12345678),
+           S("sw", 5, 2, 0), S("sw", 6, 2, 4), L("lw", 7, 2, 4), L("lw", 8, 2, 0), I("addi", 2, 2, 8))
+    h = halt_loop(p)
+    soc = await boot(dut, p)
+    await soc.run_to_halt(h, 3_000_000)
+    got = (soc.reg(7), soc.reg(8), soc.reg(2))
+    assert got == (0x12345678, 0xDEADBEEF, 0x30080), f"{tuple(hex(g) for g in got)}"

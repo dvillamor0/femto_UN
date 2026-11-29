@@ -26,4 +26,4 @@ route_supplies      = "ring"
 check_lvsdrc        = True
 
 output_name = "sky130_sram_32x32_1rw1r"
-output_path = "macro_32x32_1rw1r"
+output_path = "macro_sky130_sram_32x32_1rw1r"

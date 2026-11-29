@@ -10,6 +10,8 @@ Pines (según info.yaml, bus multi-drop: flash QSPI + RAM SPI):
 Mapa de memoria visto por la CPU (femto.v):
   0x0000_0000..0x0000_FFFF  SPI Flash (código)      (cualquier dirección no listada también cae en la flash)
   0x0001_0000..0x0001_FFFF  SPI RAM  (datos, pila)
+  0x0002_0000..0x0002_007F  Mini RAM  (128 B, .data/.bss, OpenRAM 32x32, 0 esperas)
+  0x0003_0000..0x0003_007F  RAM de pila (128 B, OpenRAM 32x32, 0 esperas)
   0x0040_0000               UART:  +0x08 dato TX / RX ;  +0x10 control/estado
 """
 import os
