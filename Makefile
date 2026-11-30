@@ -47,18 +47,14 @@ clean: fpga-clean
 #                   make ram ramreg               -> banco de registros (1RW1R)
 #                   make ram ramstack miniram     -> cualquier combinacion de ramreg|ramstack|miniram
 # Resultado: .v/.lef/.gds/.lib copiados a macros/ (el .v reemplaza al modelo de sustitucion).
-# Requiere el submodulo openram/ (git submodule update --init openram) y nix; la primera vez
-# `make ram-setup` (descarga el PDK sky130 que usa OpenRAM). ramreg/ramstack/miniram no son
-# targets reales: `%: @:` se los traga, igual que en `make test <modulo>`.
+# Requiere el submodulo openram/ (git submodule update --init openram) y podman ($(IMAGE)).
+# La primera vez ejecutar `make ram-setup` (crea el venv de OpenRAM e instala sky130 en PDK_ROOT).
+# ramreg/ramstack/miniram no son targets reales: `%: @:` se los traga, igual que en `make test <modulo>`.
 # ---------------------------------------------------------------------------
-OPENRAM_DIR  ?= $(CURDIR)/openram
-RAM_BUILD    ?= $(CURDIR)/build/openram
-RAM_ALL       = ramreg ramstack miniram
-# Entorno de OpenRAM: `nix develop` si nix existe (tambien se busca en los directorios habituales
-# de nix, que un /bin/sh no interactivo no tiene en el PATH). Sin nix se usa el entorno ACTUAL
-# (venv/conda con las dependencias de OpenRAM ya activo). Forzar:  make ram OPENRAM_RUN=
-export PATH := $(PATH):/nix/var/nix/profiles/default/bin:$(HOME)/.nix-profile/bin
-OPENRAM_RUN ?= $(if $(shell command -v nix 2>/dev/null),nix develop $(OPENRAM_DIR) --command,)
+OPENRAM_DIR   ?= $(CURDIR)/openram
+RAM_BUILD     ?= $(CURDIR)/build/openram
+OPENRAM_VENV  ?= $(CURDIR)/build/openram-venv
+RAM_ALL        = ramreg ramstack miniram
 RAM_CFG_ramreg   = sram_32x32_1rw1r_config.py
 RAM_OUT_ramreg   = sky130_sram_32x32_1rw1r
 RAM_CFG_ramstack = sram_stackram_config.py
@@ -71,7 +67,22 @@ ram:
 
 ram-setup:
 	git submodule update --init openram
-	cd $(OPENRAM_DIR) && $(if $(OPENRAM_RUN),nix develop --command) bash -c "make sky130-pdk sky130-install"
+	@mkdir -p "$(PDK_ROOT)" "$(CURDIR)/build"
+	podman run --rm --network=host \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-e HOME=/tmp/container-home \
+		-w /work "$(IMAGE)" \
+		bash -c "set -e; \
+			if [ ! -x /work/build/openram-venv/bin/python3 ]; then \
+				python3 -m venv --system-site-packages /work/build/openram-venv; \
+			fi; \
+			/work/build/openram-venv/bin/pip install --upgrade pip; \
+			/work/build/openram-venv/bin/pip install numpy scipy scikit-learn coverage python-subunit unittest2"
+	PATH="$(CURDIR)/.venv/bin:$(PATH)" $(MAKE) -C "$(OPENRAM_DIR)" NIX_BIN= \
+		PDK_ROOT="$(PDK_ROOT)" \
+		OPENRAM_HOME="$(OPENRAM_DIR)/compiler" \
+		OPENRAM_TECH="$(OPENRAM_DIR)/technology" \
+		sky130-pdk sky130-install
 
 define NL
 
@@ -80,11 +91,16 @@ endef
 
 define RAM_RECIPE
 	@echo "==> OpenRAM: $(1) ($(RAM_OUT_$(1)))"
-	@mkdir -p $(RAM_BUILD)/$(1)
-	cd $(RAM_BUILD)/$(1) && $(OPENRAM_RUN) bash -c \
-	  "export OPENRAM_HOME=$(OPENRAM_DIR)/compiler OPENRAM_TECH=$(OPENRAM_DIR)/technology; \
-	   export PYTHONPATH=\$$OPENRAM_HOME:\$$OPENRAM_HOME/modules:\$$PYTHONPATH; \
-	   python3 $(OPENRAM_DIR)/sram_compiler.py $(CURDIR)/open_ram/$(RAM_CFG_$(1))"
+	@test -d "$(OPENRAM_VENV)/bin" || { echo "Falta $(OPENRAM_VENV). Ejecuta primero: make ram-setup"; exit 1; }
+	@mkdir -p "$(RAM_BUILD)/$(1)"
+	podman run --rm --network=none \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-v "$(PDK_ROOT):/pdk:ro" \
+		-e PDK_ROOT=/pdk -e HOME=/tmp/container-home \
+		-e OPENRAM_HOME=/work/openram/compiler \
+		-e OPENRAM_TECH=/work/openram/technology \
+		-w /work/build/openram/$(1) "$(IMAGE)" \
+		bash -c 'export PATH="/work/build/openram-venv/bin:$$PATH" PYTHONPATH="/work/openram/compiler:$${PYTHONPATH:-}"; exec python3 /work/openram/sram_compiler.py /work/open_ram/$(RAM_CFG_$(1))'
 	cp $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).v \
 	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).lef \
 	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).gds \
