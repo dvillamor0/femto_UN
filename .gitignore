@@ -10,3 +10,8 @@ test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v
 build
+
+# pruebas Verilog nativas (test/): binarios de simulacion y formas de onda
+test/sim_build/
+test/results/
+test/*.fst

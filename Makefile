@@ -7,7 +7,7 @@ PDK ?= sky130A
 IMAGE = localhost/femto-librelane:2.4.2
 PROJECT_ROOT = $(CURDIR)
 
-.PHONY: all user-config harden submission clean test ram ram-setup ram-build version fpga-synth fpga-pnr fpga-bit fpga-bit-gl fpga-prog fpga-prog-gl fpga-flash fpga-flash-gl fpga-fw fpga-clean
+.PHONY: all user-config harden submission clean test version fpga-synth fpga-pnr fpga-bit fpga-bit-gl fpga-prog fpga-prog-gl fpga-flash fpga-flash-gl fpga-fw fpga-clean
 
 all: user-config harden submission
 
@@ -41,75 +41,6 @@ submission:
 
 clean: fpga-clean
 	rm -rf ./runs ./tt-submission
-
-# ---------------------------------------------------------------------------
-# Macros OpenRAM:   make ram                      -> las tres
-#                   make ram ramreg               -> banco de registros (1RW1R)
-#                   make ram ramstack miniram     -> cualquier combinacion de ramreg|ramstack|miniram
-# Resultado: .v/.lef/.gds/.lib copiados a macros/ (el .v reemplaza al modelo de sustitucion).
-# Requiere el submodulo openram/ (git submodule update --init openram) y podman ($(IMAGE)).
-# La primera vez ejecutar `make ram-setup` (crea el venv de OpenRAM e instala sky130 en PDK_ROOT).
-# ramreg/ramstack/miniram no son targets reales: `%: @:` se los traga, igual que en `make test <modulo>`.
-# ---------------------------------------------------------------------------
-OPENRAM_DIR   ?= $(CURDIR)/openram
-RAM_BUILD     ?= $(CURDIR)/build/openram
-OPENRAM_VENV  ?= $(CURDIR)/build/openram-venv
-RAM_ALL        = ramreg ramstack miniram
-RAM_CFG_ramreg   = sram_32x32_1rw1r_config.py
-RAM_OUT_ramreg   = sky130_sram_32x32_1rw1r
-RAM_CFG_ramstack = sram_stackram_config.py
-RAM_OUT_ramstack = sky130_sram_stack_32x32
-RAM_CFG_miniram  = sram_miniram_config.py
-RAM_OUT_miniram  = sky130_sram_miniram_32x32
-
-ram:
-	$(MAKE) ram-build RAMS="$(or $(filter-out ram,$(MAKECMDGOALS)),$(RAM_ALL))"
-
-ram-setup:
-	git submodule update --init openram
-	@mkdir -p "$(PDK_ROOT)" "$(CURDIR)/build"
-	podman run --rm --network=host \
-		-v "$(PROJECT_ROOT):/work:Z" \
-		-e HOME=/tmp/container-home \
-		-w /work "$(IMAGE)" \
-		bash -c "set -e; \
-			if [ ! -x /work/build/openram-venv/bin/python3 ]; then \
-				python3 -m venv --system-site-packages /work/build/openram-venv; \
-			fi; \
-			/work/build/openram-venv/bin/pip install --upgrade pip; \
-			/work/build/openram-venv/bin/pip install numpy scipy scikit-learn coverage python-subunit unittest2"
-	PATH="$(CURDIR)/.venv/bin:$(PATH)" $(MAKE) -C "$(OPENRAM_DIR)" NIX_BIN= \
-		PDK_ROOT="$(PDK_ROOT)" \
-		OPENRAM_HOME="$(OPENRAM_DIR)/compiler" \
-		OPENRAM_TECH="$(OPENRAM_DIR)/technology" \
-		sky130-pdk sky130-install
-
-define NL
-
-
-endef
-
-define RAM_RECIPE
-	@echo "==> OpenRAM: $(1) ($(RAM_OUT_$(1)))"
-	@test -d "$(OPENRAM_VENV)/bin" || { echo "Falta $(OPENRAM_VENV). Ejecuta primero: make ram-setup"; exit 1; }
-	@mkdir -p "$(RAM_BUILD)/$(1)"
-	podman run --rm --network=none \
-		-v "$(PROJECT_ROOT):/work:Z" \
-		-v "$(PDK_ROOT):/pdk:ro" \
-		-e PDK_ROOT=/pdk -e HOME=/tmp/container-home \
-		-e OPENRAM_HOME=/work/openram/compiler \
-		-e OPENRAM_TECH=/work/openram/technology \
-		-w /work/build/openram/$(1) "$(IMAGE)" \
-		bash -c 'export PATH="/work/build/openram-venv/bin:$$PATH" PYTHONPATH="/work/openram/compiler:$${PYTHONPATH:-}"; exec python3 /work/openram/sram_compiler.py /work/open_ram/$(RAM_CFG_$(1))'
-	cp $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).v \
-	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).lef \
-	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).gds \
-	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1))_TT_1p8V_25C.lib macros/
-endef
-
-ram-build:
-	$(if $(filter-out $(RAM_ALL),$(RAMS)),$(error macro desconocida: $(filter-out $(RAM_ALL),$(RAMS)); usar: $(RAM_ALL)))
-	$(foreach r,$(RAMS),$(call RAM_RECIPE,$(r))$(NL))
 
 .PHONY: test
 
@@ -167,15 +98,13 @@ FPGA_WRAP    = config/top_fpga.v config/flash_qe_init.v
 
 # RTL: el banco de registros usa la macro OpenRAM en ASIC; en FPGA se sustituye por un modelo
 # sintetizable con la misma interfaz (config/sky130_sram_32x32_1rw1r_fpga.v).
-FPGA_RAM_FPGA = config/sky130_sram_32x32_1rw1r_fpga.v config/sky130_sram_miniram_32x32_fpga.v \
-                config/sky130_sram_stack_32x32_fpga.v
 FPGA_SRC_RTL = src/femto.v src/femtorv32_quark.v src/femto_regfile_sram.v \
-               src/femto_miniram.v src/femto_stackram.v $(FPGA_RAM_FPGA) src/perip_uart.v src/uart.v \
+               config/sky130_sram_32x32_1rw1r_fpga.v src/perip_uart.v src/uart.v \
                src/MappedSPIMultidrop.v $(FPGA_WRAP)
 # NETLIST: celdas sky130 (modelos funcionales generados de la propia netlist) + la macro de la
 # SRAM sustituida por el modelo FPGA (si la netlist la trae como caja negra).
 FPGA_SRC_GL  = $(NETLIST) config/sky130_cells_fpga.v \
-               $(FPGA_RAM_FPGA) $(FPGA_WRAP)
+               config/sky130_sram_32x32_1rw1r_fpga.v $(FPGA_WRAP)
 
 # $(call FPGA_RULES,dir,fuentes,defines-extra,opciones-synth_ecp5)
 define FPGA_RULES

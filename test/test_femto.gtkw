@@ -1,0 +1,74 @@
+[*]
+[*] GTKWave Analyzer v3.3.121
+[*] test_femto.gtkw adaptado a src/femto.v actual (bus SPI multi-drop: MappedSPIMultidrop + UART refactorizada)
+[*] Basado en https://github.com/cicamargoba/VLSI/blob/main/femtoRV/test_femto.gtkw (mismos colores y orden;
+[*] los nombres spi_clk/spi_cs_n/spi_miso/spi_mosi/mapped_spi_flash.* ya no existen en el RTL y se sustituyen)
+[*] Uso: gtkwave results/standard/<nivel>/<prueba>.fst test_femto.gtkw      (jerarquia femto_TB.uut = femto)
+[*]
+[timestart] 0
+[treeopen] femto_TB.
+[treeopen] femto_TB.uut.
+[sst_width] 278
+[signals_width] 438
+[sst_expanded] 1
+@28
+femto_TB.uut.clk
+femto_TB.uut.resetn
+@29
+[color] 2
+femto_TB.uut.spi_sck
+@28
+[color] 2
+femto_TB.uut.spi_cs_flash_n
+[color] 3
+femto_TB.uut.spi_cs_ram_n
+@200
+-BUS SPI COMPARTIDO (IO0 = MOSI, IO1 = MISO)
+@28
+[color] 2
+femto_TB.uut.spi_io_o[3:0]
+[color] 2
+femto_TB.uut.spi_io_oe[3:0]
+[color] 3
+femto_TB.uut.spi_io_i[3:0]
+@22
+femto_TB.uut.CPU.PC[23:0]
+@28
+femto_TB.uut.CPU.state[4:0]
+femto_TB.uut.TXD
+femto_TB.uut.RXD
+femto_TB.uut.LEDS
+@200
+-
+-MAPPED/FLASH
+@28
+femto_TB.uut.mapped_spi_multidrop.flash_rstrb
+femto_TB.uut.mapped_spi_multidrop.flash_rbusy
+@22
+femto_TB.uut.mapped_spi_multidrop.flash_rdata[31:0]
+femto_TB.uut.mapped_spi_multidrop.flash_word_address[19:0]
+@200
+-
+-MAPPED/RAM
+@28
+femto_TB.uut.mapped_spi_multidrop.ram_rd
+femto_TB.uut.mapped_spi_multidrop.ram_wr
+femto_TB.uut.mapped_spi_multidrop.ram_rbusy
+femto_TB.uut.mapped_spi_multidrop.ram_wbusy
+@22
+femto_TB.uut.mapped_spi_multidrop.ram_word_address[15:0]
+femto_TB.uut.mapped_spi_multidrop.ram_wdata[31:0]
+@200
+-
+-UART
+@28
+femto_TB.uut.per_uart.uart0.tx_state[1:0]
+femto_TB.uut.per_uart.uart0.rx_state[1:0]
+femto_TB.uut.per_uart.uart0.tx_busy
+femto_TB.uut.per_uart.uart0.rx_avail
+femto_TB.uut.per_uart.uart0.rx_error
+@22
+femto_TB.uut.per_uart.uart0.tx_data[7:0]
+femto_TB.uut.per_uart.uart0.rx_data[7:0]
+[pattern_trace] 1
+[pattern_trace] 0

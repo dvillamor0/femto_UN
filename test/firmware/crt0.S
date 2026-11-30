@@ -4,8 +4,7 @@
  *  R1  La instrucción de la dirección 0 NUNCA se ejecuta (la 1ª lectura tras reset se pierde, DEF-R1):
  *      se coloca un NOP sacrificial.
  *  R2  Los registros arrancan con basura: se ponen todos a 0 antes de usarlos.
- *  R3  La pila va SOLO en la RAM de pila (0x30000..0x3007F, sp = _stack_top = 0x30080), con sb/sh/sw libres.
- *      Las variables globales viven en la mini RAM (0x20000): se copia .data desde la flash y se pone .bss a 0.
+ *  R3  La pila va en la SPI RAM (0x10000..0x1FFFF), sólo con accesos de palabra (lw/sw).
  */
     .section .init, "ax"
     .globl _start
@@ -41,23 +40,7 @@ _start:
     li   x29, 0
     li   x30, 0
     li   x31, 0
-    la   sp, _stack_top         /* R3: pila en la RAM de pila */
-    /* copiar .data (flash -> mini RAM), por palabras */
-    la   t0, _data_load
-    la   t1, _data_start
-    la   t2, _data_end
-2:  bgeu t1, t2, 3f
-    lw   t3, 0(t0)
-    sw   t3, 0(t1)
-    addi t0, t0, 4
-    addi t1, t1, 4
-    j    2b
-3:  /* poner .bss a 0 */
-    la   t1, _bss_start
-    la   t2, _bss_end
-4:  bgeu t1, t2, 5f
-    sw   zero, 0(t1)
-    addi t1, t1, 4
-    j    4b
-5:  call main
+    lui  sp, 0x20               /* R3: sp = 0x20000 (fin de la SPI RAM) */
+    addi sp, sp, -16
+    call main
 1:  j    1b

@@ -72,38 +72,13 @@
         }
       },
       "nl": ["dir::../macros/sky130_sram_32x32_1rw1r.v"]
-    },
-    "//": "POSICIONES DE mini RAM Y PILA: PROVISIONALES. Ajustar con el tamano real de los .lef (3 macros pueden no caber en 4x2: ver README)",
-    "sky130_sram_miniram_32x32": {
-      "gds": ["dir::../macros/sky130_sram_miniram_32x32.gds"],
-      "lef": ["dir::../macros/sky130_sram_miniram_32x32.lef"],
-      "instances": {
-        "femto0.miniram.u_sram": {
-          "location": [15, 230],
-          "orientation": "N"
-        }
-      },
-      "nl": ["dir::../macros/sky130_sram_miniram_32x32.v"]
-    },
-    "sky130_sram_stack_32x32": {
-      "gds": ["dir::../macros/sky130_sram_stack_32x32.gds"],
-      "lef": ["dir::../macros/sky130_sram_stack_32x32.lef"],
-      "instances": {
-        "femto0.stackram.u_sram": {
-          "location": [330, 30],
-          "orientation": "N"
-        }
-      },
-      "nl": ["dir::../macros/sky130_sram_stack_32x32.v"]
     }
   },
-  "EXTRA_LEFS": ["dir::../macros/sky130_sram_32x32_1rw1r.lef", "dir::../macros/sky130_sram_miniram_32x32.lef", "dir::../macros/sky130_sram_stack_32x32.lef"],
-  "EXTRA_GDS_FILES": ["dir::../macros/sky130_sram_32x32_1rw1r.gds", "dir::../macros/sky130_sram_miniram_32x32.gds", "dir::../macros/sky130_sram_stack_32x32.gds"],
-  "EXTRA_LIBS": ["dir::../macros/sky130_sram_32x32_1rw1r_TT_1p8V_25C.lib", "dir::../macros/sky130_sram_miniram_32x32_TT_1p8V_25C.lib", "dir::../macros/sky130_sram_stack_32x32_TT_1p8V_25C.lib"],
+  "EXTRA_LEFS": ["dir::../macros/sky130_sram_32x32_1rw1r.lef"],
+  "EXTRA_GDS_FILES": ["dir::../macros/sky130_sram_32x32_1rw1r.gds"],
+  "EXTRA_LIBS": ["dir::../macros/sky130_sram_32x32_1rw1r_TT_1p8V_25C.lib"],
   "PDN_MACRO_CONNECTIONS": [
-    "femto0.CPU.regfile.u_sram vccd1 vssd1 vccd1 vssd1",
-    "femto0.miniram.u_sram vccd1 vssd1 vccd1 vssd1",
-    "femto0.stackram.u_sram vccd1 vssd1 vccd1 vssd1"
+    "femto0.CPU.regfile.u_sram vccd1 vssd1 vccd1 vssd1"
   ],
 
   "//": "Clock",

@@ -1,0 +1,58 @@
+--- a/picosoc/spiflash.v	2026-11-29 13:22:08.555639696 +0000
++++ b/test/lib/models/spiflash.v	2026-11-29 13:22:08.584061402 +0000
+@@ -17,6 +17,18 @@
+  *
+  */
+ 
++/*
++ *  MODIFICACIONES para femto_UN (el resto del archivo es identico al original):
++ *    Origen : https://github.com/YosysHQ/picorv32/blob/main/picosoc/spiflash.v
++ *    Licencia del origen: ISC (https://github.com/YosysHQ/picorv32/blob/main/COPYING)
++ *    1) powered_up = 1 al inicio: MappedSPIMultidrop nunca envia el comando 0xAB.
++ *    2) latency = 4 (antes 8): Fast Read Quad I/O (0xEB) de la W25Q usa 4 ciclos dummy y
++ *       el controlador genera 28 pulsos de SCK (ver src/MappedSPIMultidrop.v).
++ *    3) memory de 4 MiB (antes 16 MiB): la flash de femto direcciona 20 bits de palabra.
++ *    4) $readmemh solo si se pasa +firmware=<archivo> (el TB carga la imagen por jerarquia).
++ *  Diff completo: lib/models/spiflash.patch
++ */
++
+ `timescale 1 ns / 1 ps
+ 
+ //
+@@ -45,7 +57,7 @@
+ 	inout io3
+ );
+ 	localparam verbose = 0;
+-	localparam integer latency = 8;
++	localparam integer latency = 4;
+ 
+ 	reg [7:0] buffer;
+ 	integer bitcount = 0;
+@@ -60,7 +72,7 @@
+ 	reg [7:0] spi_out;
+ 	reg spi_io_vld;
+ 
+-	reg powered_up = 0;
++	reg powered_up = 1;
+ 
+ 	localparam [3:0] mode_spi         = 1;
+ 	localparam [3:0] mode_dspi_rd     = 2;
+@@ -98,14 +110,13 @@
+ 	assign #1 io2_delayed = io2;
+ 	assign #1 io3_delayed = io3;
+ 
+-	// 16 MB (128Mb) Flash
+-	reg [7:0] memory [0:16*1024*1024-1];
++	// 4 MiB (20 bits de palabra de femto)
++	reg [7:0] memory [0:4*1024*1024-1];
+ 
+ 	reg [1023:0] firmware_file;
+ 	initial begin
+-		if (!$value$plusargs("firmware=%s", firmware_file))
+-			firmware_file = "firmware.hex";
+-		$readmemh(firmware_file, memory);
++		if ($value$plusargs("firmware=%s", firmware_file))
++			$readmemh(firmware_file, memory);
+ 	end
+ 
+ 	task spi_action;

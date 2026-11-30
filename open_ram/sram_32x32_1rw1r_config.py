@@ -19,12 +19,11 @@ num_w_ports    = 0
 # de 33 bits en el .v y habrá que actualizar blackbox, wrapper y modelo.
 num_spare_cols = 0
 
-tech_name      = "sky130"
-use_nix        = False
+tech_name      = "sky130A"
 nominal_corner_only = True
 analytical_delay    = True
 route_supplies      = "ring"
 check_lvsdrc        = True
 
 output_name = "sky130_sram_32x32_1rw1r"
-output_path = "macro_sky130_sram_32x32_1rw1r"
+output_path = "macro_32x32_1rw1r"

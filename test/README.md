@@ -1,106 +1,60 @@
-# Suite de verificación de femto_UN
+# Suite de verificación de femto_UN (testbenches Verilog nativos)
 
-Pruebas cocotb + Icarus Verilog para el SoC `tt_um_femto` (CPU `femtorv32_quark.v`, controlador `MappedSPIMultidrop.v`, UART y decodificador de `femto.v`).
-**No modifica el RTL.** Contexto general en el [README raíz](../README.md); informe completo en `../Informe_Verificacion_femto_UN.pdf`.
+Pruebas **sin cocotb ni Python**: cada prueba es una tarea de un testbench Verilog (`tb_*.v`) que se compila con Icarus Verilog,
+se ejecuta con `vvp` y **guarda su propio `.fst`**. El flujo (`iverilog → vvp → gtkwave`, lista `OBJS` del diseño, jerarquía
+`femto_TB.uut`) sigue el `Makefile` de <https://github.com/cicamargoba/VLSI/tree/main/femtoRV>. **No modifica el RTL** (`../src`).
+Los modelos de simulación y sus licencias están en [`lib/models/README.md`](lib/models/README.md).
 
 ## Requisitos
-
-- Icarus Verilog 12 (también se busca en `~/opt/iverilog-12/bin`).
-- Python 3.11+ y `pip install -r requirements.txt` (cocotb 2.0.0, pytest 8.4.2).
-- Opcional: `riscv64-unknown-elf-gcc` para `firmware/`.
-- Las fuentes se leen de `../src` (variable `SRC`).
+Icarus Verilog ≥ 12 (`apt install iverilog`) y, para ver ondas, GTKWave (`apt install gtkwave`). Opcional: `riscv64-unknown-elf-gcc` para `firmware/`.
 
 ## Uso
-
 ```bash
-make                # = make acceptance (lo que corre el CI)
-make unit           # unit-quark + unit-multidrop + unit-uart
-make integration    # 13 pruebas del SoC
-make integration-isa  # 40 pruebas, una por instrucción
-make functional     # 15
-make e2e            # 6 (lento: ~8 min)
-make acceptance     # 11 (lento: >10 min)
-make all            # todo + report
-make report         # tabla por nivel, results/<perfil>/summary.json
-make clean          # borra sim_build, __pycache__ y results
-make dbg MOD=<modulo_python>   # depuración sobre el SoC
+make                  # todo: unit + integration + functional + e2e + acceptance + report   (~1 min con JOBS=4)
+make unit             # unit_quark unit_regfile unit_multidrop unit_uart
+make integration      # integration_soc (13) + integration_isa (46, una por instrucción / CSR / IRQ)
+make functional | e2e | acceptance
+make acceptance T=5   # solo la prueba 5 de ese nivel
+make list             # lista numerada de todas las pruebas
+make wave F=results/standard/acceptance/05_req05a_uart_tx_baud_at_24mhz.fst   # GTKWave + test_femto.gtkw
+make report | clean   # JOBS=N paraleliza
 ```
+`make` devuelve error si alguna prueba falla (el resumen siempre se imprime). Ejecución manual de una prueba:
+`vvp sim_build/acceptance.vvp -fst +T=5 +FST=/tmp/x.fst` (`+LIST` lista, `+T=0` corre todas en una sola simulación).
 
-`MEM_PROFILE` (o `PROFILE`) elige el directorio de resultados (`standard` por defecto). `make` termina con éxito aunque fallen pruebas
-(el macro `RUN` usa `|| true`): revisa `results/<perfil>/<nivel>.xml` o `make report`. Ejecuta los objetivos en orden, no en paralelo, porque
-comparten `sim_build/` y `results/`.
+## Salidas
+`results/<perfil>/<nivel>/<NN>_<prueba>.fst` y `.log` por prueba, `results/<perfil>/<nivel>.log` y `summary.txt` (`make report`).
+Cada prueba imprime `RESULT|nivel|n|nombre|PASS/FAIL|checks|fallos|tiempo`.
 
-## Niveles y archivos
+### Ondas
+Todos los `.fst` de los niveles SoC tienen la jerarquía **`femto_TB.uut` = `femto`**, así que abren con
+[`test_femto.gtkw`](test_femto.gtkw): `gtkwave <archivo>.fst test_femto.gtkw`. Ese `.gtkw` es el de VLSI **adaptado al RTL actual**:
+`clk`, `resetn`, `CPU.PC`, `TXD`, `RXD` se mantienen; `spi_clk/spi_cs_n/spi_miso/spi_mosi/spi_*_ram` y `mapped_spi_flash.*` ya no existen
+(bus multi-drop) y pasaron a `spi_sck`, `spi_cs_flash_n`, `spi_cs_ram_n`, `spi_io_o/oe/i[3:0]` y `mapped_spi_multidrop.*`; se añadieron `CPU.state`, `LEDS` y la UART
+(`per_uart.uart0.*`). Los niveles `unit_*` tienen como `uut` el módulo bajo prueba (Quark, regfile, Multidrop, UART), por lo que el `.gtkw` solo resuelve las señales que existan allí.
 
-| Nivel | Archivo | Pruebas | Objetivo |
+## Niveles
+| Nivel (`make …`) | Archivo | Pruebas | Objetivo |
 |---|---|---|---|
-| Unit | `unit/test_unit_quark.py` | 20 | ISA completa contra el ISS de `lib/rvlib.py`, latencias (ALU=3, load/store=4, shift=s+4 ciclos), aleatorio diferencial con y sin estados de espera |
-| Unit | `unit/test_unit_multidrop.py` | 20 | Protocolos QSPI `0xEB` y SPI `0x03/0x02`, tiempos de SCK, fases del bus, prioridades, reset en medio de una transacción, tráfico aleatorio |
-| Unit | `unit/test_unit_uart.py` | 9 | Trama 8N1, baud, `tx_busy`, recepción, error de trama, tramas seguidas, mapa de registros y LED |
-| Integración | `integration/test_integration.py` | 13 | Primer fetch, mapa de direcciones, RAM de 31 y 32 bits, subpalabras, handshake busy, UART, alias de direcciones no mapeadas |
-| Integración | `integration/test_integration_isa.py` | 40 | Una prueba por instrucción; compara la traza de PC y los registros con el ISS |
-| Funcional | `functional/test_functional.py` | 15 | Programas RV32I sobre el SoC (f01–f15) |
-| End-to-End | `e2e/test_e2e.py` | 6 | Firmware: hola mundo, Fibonacci, eco, LED, reinicio, autotest ISA |
-| Aceptación | `acceptance/test_acceptance.py` | 11 | REQ-01 a REQ-08 (ver abajo) |
+| `unit_quark` | `unit/tb_unit_quark.v` | 29 | ISA completa contra el ISS (`lib/rviss.vh`), latencias, aleatorio diferencial con/sin esperas, **CSR, interrupción, MRET** |
+| `unit_regfile` | `unit/tb_unit_regfile.v` | 6 | Banco de registros sobre la macro SRAM 1RW1R |
+| `unit_multidrop` | `unit/tb_unit_multidrop.v` | 22 | QSPI `0xEB` y SPI `0x03/0x02`, SCK, fases `io_oe`, prioridades, reset, tráfico aleatorio, dirección muestreada en el strobe, `rdata` estable |
+| `unit_uart` | `unit/tb_unit_uart.v` | 11 | UART refactorizada (217 ciclos/bit), `tx_wr` por nivel, `rx_ack`, error de trama |
+| `integration_soc` | `integration/tb_integration.v` | 13 | Primer fetch, mapa de direcciones, RAM de 32 bits, busy, UART, alias |
+| `integration_isa` | `integration/tb_integration_isa.v` | 46 | Una por instrucción (traza de PC + registros vs ISS) + CSR/IRQ/MRET/ECALL/EBREAK |
+| `functional` | `functional/tb_functional.v` | 15 | Programas RV32I sobre el SoC |
+| `e2e` | `e2e/tb_e2e.v` | 6 | Solo pines: hola mundo, Fibonacci, eco, LED, reset, autotest ISA |
+| `acceptance` | `acceptance/tb_acceptance.v` | 10 | REQ-01 … REQ-08 |
 
-Los números entre paréntesis del Quark: la prueba `test_auipc_addr_width_limitation` documenta que AUIPC y las direcciones de load/store se truncan a 24 bits.
+## Cambios del RTL que reflejan las pruebas
+* **UART** (`src/uart.v`): `CLKS_PER_BIT = (f + baud/2)/baud = 217` a 25 MHz; `tx_wr` es un **nivel** (si el firmware no lo baja, retransmite); `rx_ack` limpia `rx_avail` y `rx_error`.
+* **MappedSPIMultidrop**: un solo motor para flash y RAM; direcciones muestreadas al aceptar el strobe; `*_rdata` comparten registro y se mantienen hasta el siguiente pedido.
+* **Quark**: ahora tiene CSR (`mstatus`, `mtvec`, `mepc`, `mcause`, `cycle/cycleh`), interrupción externa y MRET. **`ECALL`/`EBREAK` ya no son NOP: ejecutan MRET** (PC ← `mepc`). `mepc`/`mcause` no son escribibles por CSR.
+* La instrucción de la dirección 0 **sí** se ejecuta (ya no hace falta el NOP sacrificial de DEF-R1; `SAC_NOP` en `lib/soc_tb.vh` lo reactiva).
+* Las pruebas de RAM comprueban 32 bits (antes se enmascaraban a 31).
 
-## Requisitos de aceptación
-
-| ID | Criterio |
+## Resultados actuales (7 fallos, todos de comportamiento real del diseño, no de las pruebas)
+| Prueba | Causa |
 |---|---|
-| REQ-01 | Banner `OK` en ≤ 50 000 ciclos tras el reset |
-| REQ-02 | Autotest RV32I: 10/10 grupos P |
-| REQ-03 | 8 palabras de 32 bits íntegras en la RAM SPI |
-| REQ-04 | ≤ 240 ciclos por instrucción (RDCYCLE sobre 100 instrucciones ALU) |
-| REQ-05a/b | Baud TX dentro de ±3 % de 115200 con 24 y 25 MHz |
-| REQ-06a/b/c | RX desde un PC a 115200: con pausa, sin pausa y con reloj de 27 MHz |
-| REQ-07 | 3 estados iniciales aleatorios dan siempre el mismo banner |
-| REQ-08 | Arranque con flash W25Q y RAM 23LC estándar |
-
-## Carpetas
-
-- `lib/` — `rvlib.py` (ensamblador RV32I e ISS), `spimodels.py` (modelos de flash y RAM SPI, incl. `QspiFlashTarget`), `soc.py` (banco del SoC, `SocPins`, utilidades de reloj/UART/bus compartido), `fw.py` (prólogos y rutinas de firmware).
-- `unit/`, `integration/`, `functional/`, `e2e/`, `acceptance/` — pruebas por nivel.
-- `hw/` — emulador RTL `silicon_spi_mem.v` y su testbench. **Obsoleto**: asume los pines de flash y RAM separados del diseño anterior.
-- `firmware/` — `crt0.S`, `link.ld`, `hello.c`, `Makefile` y `hello.bin` (imagen de flash en la dirección 0).
-- `tools/` — `defects.py` (catálogo de defectos), `report.py` (resumen por nivel), `collect_flash.py` (obsoleto).
-- `results/` — XML y `summary.json` por perfil, de una ejecución anterior.
-
-## Resultados medidos (Icarus 12.0, cocotb 2.0.0, perfil `standard`)
-
-| Nivel | Pasan | Fallan |
-|---|---|---|
-| Unit Quark | 20 / 20 | — |
-| Unit Multidrop | 20 / 20 | — |
-| Unit UART | 5 / 9 | `tx_frame_format`, `tx_baud_rate_vs_spec`, `rx_at_own_timebase`, `rx_from_ideal_115200_sender` |
-| Integración | 11 / 13 | `i06`, `i08` |
-| Integración ISA | 36 / 40 | `sb`, `sh`, `ecall`, `ebreak` |
-| Funcional | 13 / 15 | `f10`, `f11` |
-| E2E | 1 / 6 | todas salvo `e04` (LED) |
-| Aceptación | no terminó en 15 min | sin XML |
-
-Los archivos de `results/` incluidos en el repositorio corresponden a otra ejecución y difieren (p. ej. Unit UART 7/9 con fallos en `rx_framing_error` y
-`rx_back_to_back_frames`; aceptación 0/11). Regenera con `make all` antes de citarlos.
-
-Observaciones:
-
-- Todo lo que necesita que el chip transmita por UART falla; lo que solo usa el LED pasa.
-- Los accesos SB/SH/LB/LH a la RAM fallan en integración y funcional.
-- `ecall` y `ebreak` fallan en la prueba ISA: el catálogo documenta que el Quark los ejecuta como `RDCYCLE`, no como NOP.
-
-## Problemas conocidos de la infraestructura
-
-- `integration` e `integration-isa` escriben ambos `results/<perfil>/integration.xml`; el segundo sobrescribe al primero.
-- `make flashdbg` usa `MappedSPIFlash.v`, que ya no está en `src/`; `tools/collect_flash.py` importa `test_unit_spiflash`, que ya no existe.
-- `tools/defects.py` conserva entradas de `MappedSPIRAM`/`MappedSPIFlash` y de los defectos de silicio anteriores (DEF-F*, DEF-S*), que ya no aplican al controlador Multidrop.
-- `make hw` y `hwdbg` no aplican al diseño actual.
-
-## Firmware de ejemplo
-
-```bash
-cd firmware && make     # hello.bin: imagen de flash en 0x0 (rv32i, ilp32, sin M)
-```
-
-Reglas del firmware: inicializar todos los registros (arrancan indeterminados), no depender de la pila en RAM para valores de 32 bits sin verificarlo,
-y para la UART escribir el dato, luego `ctrl = 0x8` (tx_wr), luego `ctrl = 0x0`, y esperar a que `tx_busy` (bit 9 del estado) baje.
+| `integration_soc/i06`, `integration_isa/isa_sb`, `isa_sh`, `functional/f10`, `e2e/e06` y `acceptance/req02` (grupos SB/SH y LB/LH/LBU/LHU de RAM) | **DEF-S3**: `MappedSPIMultidrop` solo lee/escribe palabras completas: `ram_wr = cs[6] & wr` ignora `mem_wmask` y la dirección de byte sin alinear llega a la RAM, por lo que `sb/sh` corrompen el resto de la palabra y los loads parciales de RAM no son correctos |
+| `acceptance/req05a` | Con 24 MHz y 217 ciclos/bit el baud real es 110 599 (**−3,99 %**, fuera de ±3 %). A 25 MHz el error es +0,01 % (`req05b` pasa). La UART está dimensionada para 25 MHz |
