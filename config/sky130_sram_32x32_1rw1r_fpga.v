@@ -19,6 +19,7 @@ module sky130_sram_32x32_1rw1r (
     input  wire [4:0]  addr1,
     output reg  [31:0] dout1
 );
+    (* ram_style = "block" *)
     reg [31:0] mem [0:31];
 
     always @(posedge clk0) begin

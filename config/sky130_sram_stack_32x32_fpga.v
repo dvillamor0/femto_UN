@@ -13,7 +13,14 @@ module sky130_sram_stack_32x32 (
     input  wire [32:0] din0,
     output reg  [32:0] dout0
 );
+    (* ram_style = "block" *)
     reg [32:0] mem [0:31];
+    integer k;
+    // En el ECP5 la memoria arranca definida (0); en el ASIC arranca con basura.
+    initial begin
+        for (k = 0; k < 32; k = k + 1) mem[k] = 33'd0;
+        dout0 = 33'd0;
+    end
     always @(posedge clk0) begin
         if (!csb0) begin
             if (!web0) begin

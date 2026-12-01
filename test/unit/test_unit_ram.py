@@ -72,8 +72,11 @@ async def test_byte_write_mask(dut):
     await write(dut, 0, 7, 0x00000012, mask=0b0001)
     await write(dut, 0, 7, 0x00340000, mask=0b0100)
     assert await read(dut, 0, 7) == 0xFF34FF12
+    # la SRAM arranca con X: se inicializa la palabra completa antes de la escritura parcial,
+    # si no los bytes no escritos se leen como X y int() falla
+    await write(dut, 1, 7, 0xFFFFFFFF)
     await write(dut, 1, 7, 0x0000ABCD, mask=0b0011)
-    assert (await read(dut, 1, 7)) & 0xFFFF == 0xABCD
+    assert await read(dut, 1, 7) == 0xFFFFABCD
 
 
 @cocotb.test()
