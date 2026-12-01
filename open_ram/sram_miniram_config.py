@@ -1,7 +1,6 @@
 # Configuración OpenRAM de la mini RAM (variables .data/.bss):
 # 32 palabras x 32 bits, 1 puerto RW, escritura por byte, sky130A.
-# Compilar con `make ram miniram`  (ver Makefile) o a mano:
-#   python3 sram_compiler.py sram_miniram_config.py   (dentro de `nix develop`, con OPENRAM_HOME/OPENRAM_TECH)
+# Compilar con `make ram miniram` (raiz del repo, podman; antes una vez `make ram-setup`).
 
 word_size      = 32
 num_words      = 32
@@ -15,6 +14,8 @@ num_w_ports    = 0
 # ajustar blackbox, wrapper y modelo.
 num_spare_cols = 1
 
+# "sky130" es el modulo de OpenRAM (openram/technology/sky130) y trabaja sobre el PDK sky130A de
+# Tiny Tapeout (PDK=sky130A en el Makefile). No existe un modulo "sky130A".
 tech_name      = "sky130"
 use_nix        = False
 nominal_corner_only = True

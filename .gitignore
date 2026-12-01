@@ -15,3 +15,7 @@ build
 test/sim_build/
 test/results/
 test/*.fst
+
+# OpenRAM: bytecode de las configs
+open_ram/__pycache__/
+*.pyc

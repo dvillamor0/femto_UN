@@ -9,7 +9,7 @@ y `info.yaml`):
 | Archivo | Origen | Estado en este commit |
 |---|---|---|
 | `sky130_sram_32x32_1rw1r.v` | modelo funcional (simulación) | **modelo de sustitución escrito a mano** |
-| `sky130_sram_32x32_1rw1r.lef` | OpenRAM | falta: generar con `open_ram/sram_32x32_1rw1r_config.py` |
+| `sky130_sram_32x32_1rw1r.lef` | OpenRAM | falta: generar con `make ram ramreg` |
 | `sky130_sram_32x32_1rw1r.gds` | OpenRAM | falta |
 | `sky130_sram_32x32_1rw1r_TT_1p8V_25C.lib` | OpenRAM | falta |
 

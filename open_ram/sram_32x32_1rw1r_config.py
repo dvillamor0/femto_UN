@@ -2,8 +2,7 @@
 # 32 palabras x 32 bits, 1 puerto RW + 1 puerto R ("dual access"), sky130A.
 # Con dos puertos se leen rs1 y rs2 a la vez (un solo ciclo de lectura).
 #
-# Compilar:  python3 sram_compiler.py sram_32x32_1rw1r_config.py   (con OPENRAM_HOME,
-# OPENRAM_TECH y PYTHONPATH exportados, dentro de `nix develop`).
+# Compilar con `make ram ramreg` (raiz del repo, podman; antes una vez `make ram-setup`).
 
 word_size      = 32
 num_words      = 32
@@ -19,11 +18,14 @@ num_w_ports    = 0
 # de 33 bits en el .v y habrá que actualizar blackbox, wrapper y modelo.
 num_spare_cols = 0
 
-tech_name      = "sky130A"
+# "sky130" es el modulo de OpenRAM (openram/technology/sky130) y trabaja sobre el PDK sky130A de
+# Tiny Tapeout (PDK=sky130A en el Makefile). No existe un modulo "sky130A".
+tech_name      = "sky130"
+use_nix        = False
 nominal_corner_only = True
 analytical_delay    = True
 route_supplies      = "ring"
 check_lvsdrc        = True
 
 output_name = "sky130_sram_32x32_1rw1r"
-output_path = "macro_32x32_1rw1r"
+output_path = "macro_sky130_sram_32x32_1rw1r"

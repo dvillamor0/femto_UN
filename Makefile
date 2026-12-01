@@ -7,7 +7,7 @@ PDK ?= sky130A
 IMAGE = localhost/femto-librelane:2.4.2
 PROJECT_ROOT = $(CURDIR)
 
-.PHONY: all user-config harden submission clean test version fpga-synth fpga-pnr fpga-bit fpga-bit-gl fpga-prog fpga-prog-gl fpga-flash fpga-flash-gl fpga-fw fpga-clean
+.PHONY: all user-config harden submission clean test ram ram-setup ram-build version fpga-synth fpga-pnr fpga-bit fpga-bit-gl fpga-prog fpga-prog-gl fpga-flash fpga-flash-gl fpga-fw fpga-clean
 
 all: user-config harden submission
 
@@ -41,6 +41,86 @@ submission:
 
 clean: fpga-clean
 	rm -rf ./runs ./tt-submission
+
+# ---------------------------------------------------------------------------
+# Macros OpenRAM (todo dentro de podman, con la misma imagen que TT; sin nix):
+#   make ram-setup                  -> una vez: venv de OpenRAM + celdas SRAM sky130 (requiere git y make en el host)
+#   make ram                        -> las tres macros
+#   make ram ramreg                 -> banco de registros (1RW1R)
+#   make ram ramstack miniram       -> cualquier combinacion de ramreg|ramstack|miniram
+# Resultado: .v/.lef/.gds/.lib en open_ram/macros/ (el .v reemplaza al modelo de sustitucion).
+#
+# El submodulo openram/ NO se modifica: ram-setup lo copia a build/openram-src y es la copia
+# la que recibe las bibliotecas de celdas (sky130-install escribe dentro del arbol de OpenRAM).
+# ramreg/ramstack/miniram no son targets reales: `%: @:` se los traga, igual que en `make test <modulo>`.
+# ---------------------------------------------------------------------------
+OPENRAM_DIR   ?= $(CURDIR)/openram
+OPENRAM_WORK  ?= $(CURDIR)/build/openram-src
+OPENRAM_VENV  ?= $(CURDIR)/build/openram-venv
+OPENRAM_PDK   ?= $(CURDIR)/build/openram-pdk
+RAM_BUILD     ?= $(CURDIR)/build/openram
+RAM_MACROS    ?= $(CURDIR)/open_ram/macros
+RAM_ALL        = ramreg ramstack miniram
+RAM_CFG_ramreg   = sram_32x32_1rw1r_config.py
+RAM_OUT_ramreg   = sky130_sram_32x32_1rw1r
+RAM_CFG_ramstack = sram_stackram_config.py
+RAM_OUT_ramstack = sky130_sram_stack_32x32
+RAM_CFG_miniram  = sram_miniram_config.py
+RAM_OUT_miniram  = sky130_sram_miniram_32x32
+
+ram:
+	$(MAKE) ram-build RAMS="$(or $(filter-out ram,$(MAKECMDGOALS)),$(RAM_ALL))"
+
+ram-setup:
+	@test -f "$(OPENRAM_DIR)/sram_compiler.py" || git submodule update --init openram
+	@mkdir -p "$(CURDIR)/build" "$(OPENRAM_PDK)"
+	rm -rf "$(OPENRAM_WORK)"
+	mkdir -p "$(OPENRAM_WORK)"
+	cd "$(OPENRAM_DIR)" && tar --exclude=.git -cf - . | tar -xf - -C "$(OPENRAM_WORK)"
+	@# 1) venv de Python con la misma version que usara la generacion (la imagen no trae make).
+	podman run --rm --network=host \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-e HOME=/tmp/container-home \
+		-w /work "$(IMAGE)" \
+		bash -c "set -e; \
+			if [ ! -x /work/build/openram-venv/bin/python3 ]; then \
+				python3 -m venv --system-site-packages /work/build/openram-venv; \
+			fi; \
+			/work/build/openram-venv/bin/pip install numpy scipy scikit-learn coverage python-subunit unittest2"
+	@# 2) bibliotecas de celdas SRAM de sky130 en la COPIA de OpenRAM (en el host: necesita make y git).
+	@#    No se usa el target sky130-pdk (ciel): no se toca $(PDK_ROOT). El sky130A de TT se enlaza (solo lectura)
+	@#    porque sky130-install lo comprueba y de ahi toma el .magicrc.
+	ln -sfn "$(PDK_ROOT)/$(PDK)" "$(OPENRAM_PDK)/sky130A"
+	$(MAKE) -C "$(OPENRAM_WORK)" NIX_BIN= PDK_ROOT="$(OPENRAM_PDK)" SKY130_PDK="$(PDK_ROOT)/$(PDK)" \
+		"$(OPENRAM_PDK)/skywater-pdk" sky130-install
+
+define NL
+
+
+endef
+
+define RAM_RECIPE
+	@echo "==> OpenRAM: $(1) ($(RAM_OUT_$(1)))"
+	@test -d "$(OPENRAM_VENV)/bin" -a -d "$(OPENRAM_WORK)/technology/sky130/gds_lib" || { echo "Falta el entorno de OpenRAM. Ejecuta primero: make ram-setup"; exit 1; }
+	@mkdir -p "$(RAM_BUILD)/$(1)" "$(RAM_MACROS)"
+	podman run --rm --network=none \
+		-v "$(PROJECT_ROOT):/work:Z" \
+		-v "$(PDK_ROOT):/pdk:ro" \
+		-e PDK_ROOT=/pdk -e PDKPATH=/pdk/$(PDK) -e HOME=/tmp/container-home \
+		-e PYTHONDONTWRITEBYTECODE=1 \
+		-e OPENRAM_HOME=/work/build/openram-src/compiler \
+		-e OPENRAM_TECH=/work/build/openram-src/technology \
+		-w /work/build/openram/$(1) "$(IMAGE)" \
+		bash -c 'export PATH="/work/build/openram-venv/bin:$$PATH" PYTHONPATH="/work/build/openram-src/compiler:$${PYTHONPATH:-}"; exec python3 /work/build/openram-src/sram_compiler.py /work/open_ram/$(RAM_CFG_$(1))'
+	cp $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).v \
+	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).lef \
+	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1)).gds \
+	   $(RAM_BUILD)/$(1)/macro_$(RAM_OUT_$(1))/$(RAM_OUT_$(1))_TT_1p8V_25C.lib $(RAM_MACROS)/
+endef
+
+ram-build:
+	$(if $(filter-out $(RAM_ALL),$(RAMS)),$(error macro desconocida: $(filter-out $(RAM_ALL),$(RAMS)); usar: $(RAM_ALL)))
+	$(foreach r,$(RAMS),$(call RAM_RECIPE,$(r))$(NL))
 
 .PHONY: test
 
