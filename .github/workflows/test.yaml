@@ -13,7 +13,17 @@ jobs:
         shell: bash
         run: sudo apt-get update && sudo apt-get install -y iverilog
 
-      # Pruebas de ACEPTACION (REQ-01 .. REQ-08): testbenches Verilog nativos (iverilog + vvp), un .fst por prueba.
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
+
+      # Pruebas de ACEPTACION (REQ-01 .. REQ-08): cocotb (assert, lectura de registros y pines) sobre el banco Verilog
+      # nativo (flash QSPI, SPI RAM y UART en Verilog). Cada prueba corre en su simulacion y guarda su .fst.
       - name: Run acceptance tests
         run: |
           cd test
@@ -24,7 +34,7 @@ jobs:
         if: always()
         run: |
           cd test
-          sh tools/report.sh results/standard >> "$GITHUB_STEP_SUMMARY" || true
+          python3 tools/report_cocotb.py results/standard >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload results
         if: always()
@@ -32,6 +42,6 @@ jobs:
         with:
           name: acceptance-results
           path: |
-            test/results/standard/acceptance.log
+            test/results/standard/acceptance/*.xml
             test/results/standard/acceptance/*.fst
             test/test_femto.gtkw

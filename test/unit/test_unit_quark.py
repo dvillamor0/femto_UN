@@ -2,734 +2,364 @@
 """
 Pruebas cocotb del núcleo FemtoRV32 "Quark" (src/femtorv32_quark.v).
 
-Cubre el ISA completo RV32I + RDCYCLE:
-  LUI AUIPC | JAL JALR | BEQ BNE BLT BGE BLTU BGEU | LB LH LW LBU LHU |
-  SB SH SW | ADDI SLTI SLTIU XORI ORI ANDI SLLI SRLI SRAI |
-  ADD SUB SLL SLT SLTU XOR SRL SRA OR AND | RDCYCLE (SYSTEM)
+Cubre el ISA completo RV32I + RDCYCLE y el soporte de sistema (CSR, interrupción externa, MRET):
+  LUI AUIPC | JAL JALR | BEQ BNE BLT BGE BLTU BGEU | LB LH LW LBU LHU | SB SH SW | ADDI SLTI SLTIU XORI ORI ANDI SLLI SRLI SRAI |
+  ADD SUB SLL SLT SLTU XOR SRL SRA OR AND | RDCYCLE | CSRRW/S/C(I) mstatus mtvec mepc mcause | IRQ | MRET (= ECALL = EBREAK)
 
 Estrategia
 ----------
-* Un mini-ensamblador RV32I en Python (sin toolchain RISC-V).
-* Un modelo de memoria (cocotb) con las señales del núcleo:
-  mem_addr / mem_rdata / mem_rstrb / mem_rbusy / mem_wdata / mem_wmask / mem_wbusy,
-  con estados de espera aleatorios opcionales (como cuando se ejecuta desde SPI).
-* Pruebas dirigidas con valores esperados calculados por funciones Python
-  independientes del RTL (casos límite: 0, -1, INT_MIN, INT_MAX, ...).
-* Pruebas aleatorias diferenciales contra un simulador de referencia (ISS) en
-  Python: se comparan los 32 registros, la memoria de datos y la traza de PCs.
+* El banco Verilog (unit/tb_unit_quark.v) contiene el DUT, el modelo de memoria con estados de espera aleatorios opcionales (como
+  cuando se ejecuta desde SPI), el mini-ensamblador RV32I, el ISS de referencia y arma cada programa con sus expectativas
+  (`tc` = nº de prueba, `sub` = caso). Los valores esperados se calculan con funciones independientes del RTL (casos límite:
+  0, -1, INT_MIN, INT_MAX, ...) y, en las aleatorias, con el ISS.
+* cocotb controla reset e interrupción, ejecuta hasta el halt, lee registros / memoria / traza de fetch y hace los assert.
 
 Notas sobre el núcleo (ver cabecera del .v):
-* `reset` es activo en BAJO.
-* ADDR_WIDTH=24 por defecto: PC, AUIPC y direcciones load/store se truncan a 24 bits.
-  El ISS lo modela (ADDR_MASK).
-* Sólo se soportan accesos alineados (half en múltiplos de 2, word en múltiplos de 4).
-* El banco de registros se escribe en el flanco de BAJADA del reloj.
-
-Ejecutar:   make -f Makefile.cpu
+* `reset` es activo en BAJO.  ADDR_WIDTH=24: PC, AUIPC y direcciones load/store se truncan a 24 bits.
+* Sólo se soportan accesos alineados.  El banco de registros (macro SRAM) añade un ciclo por instrucción (READ_REGS).
+* CAMBIO: ECALL/EBREAK (SYSTEM con funct3 = 0) se ejecutan como MRET (PC <- mepc), ya no como NOP.
 """
-
-import os
-import random
-
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, Timer
 
-from rvlib import *   # noqa: F401,F403  (ensamblador, ISS, constantes)
+CPU_CLK_NS = 40
+RES_BASE = 0x20000
+RF_EXTRA = 1                       # ciclo extra de la SRAM del banco de registros (READ_REGS)
+_clk = [None]
 
-# --------------------------------------------------------------------------
-# Banco de pruebas: reloj, reset, modelo de memoria
-# --------------------------------------------------------------------------
+
 def geti(sig, default=None):
     try:
         return int(sig.value)
-    except ValueError:      # X / Z
+    except (ValueError, TypeError):
         return default
 
 
-# El banco de registros es la macro SRAM sky130_sram_32x32_1rw1r (lectura síncrona, rs1 y rs2
-# a la vez): leer los operandos cuesta 1 ciclo más por instrucción (estado READ_REGS).
-RF_EXTRA = 1
+async def build(dut, tc, sub=0):
+    """El banco Verilog arma el escenario: programa en memoria + expectativas (halt_addr, exp_*, info, iss_*)."""
+    dut.tc.value, dut.sub.value = tc, sub
+    await Timer(1, "ns")
+    dut.build.value = 1
+    await Timer(1, "ns")
+    dut.build.value = 0
+    await Timer(1, "ns")
 
 
-def rf_value(dut, i):
-    """Contenido del registro i leído del array interno del modelo de la SRAM (None si X)."""
-    s = str(dut.regfile.u_sram.mem[i].value)[-32:]
+async def do_reset(dut, cycles=5):
+    if _clk[0] is None or _clk[0].done():
+        _clk[0] = cocotb.start_soon(Clock(dut.clk, CPU_CLK_NS, unit="ns").start())
+    dut.irq.value = 0
+    dut.reset.value = 0
+    await ClockCycles(dut.clk, cycles)
+    await FallingEdge(dut.clk)
+    dut.reset.value = 1
+
+
+async def run(dut, max_cycles=400_000, irq_at=(), settle=10):
+    """Reset, (pulsos de interrupción en los ciclos `irq_at` tras el reset) y espera a que el núcleo busque la instrucción de halt."""
+    await do_reset(dut)
+    cyc = 0
+    pend = sorted(irq_at)
+    while geti(dut.halted, 0) != 1 and cyc < max_cycles:
+        step = 1 if pend else 16
+        if pend and cyc >= pend[0]:
+            dut.irq.value = 1
+            await ClockCycles(dut.clk, 1)
+            dut.irq.value = 0
+            cyc += 1
+            pend.pop(0)
+            continue
+        await ClockCycles(dut.clk, step)
+        cyc += step
+    assert geti(dut.halted, 0) == 1, f"timeout: no se llegó al halt (0x{int(dut.halt_addr.value):x}) en {max_cycles} ciclos"
+    await ClockCycles(dut.clk, settle)
+    assert geti(dut.n_err, 0) == 0, "errores del modelo de memoria (X en el bus)"
+
+
+def rd32(dut, a):
+    return int.from_bytes(bytes(int(dut.mem[a + k].value) for k in range(4)), "little")
+
+
+def rf(dut, i):
+    s = str(dut.uut.regfile.u_sram.mem[i].value)[-32:]
     return int(s, 2) if set(s) <= {"0", "1"} else None
 
 
-class CoreTB:
-    def __init__(self, dut, rbusy_max=0, wbusy_max=0, seed=1):
-        self.dut = dut
-        self.rbusy_max = rbusy_max
-        self.wbusy_max = wbusy_max
-        self.rng = random.Random(seed)
-        self.mem = bytearray(MEM_SIZE)
-        self.fetch_trace = []
-        self.halt_addr = None
-        self.halted = False
-        self.errors = []
-
-    # -- memoria ---------------------------------------------------------
-    def load_prog(self, prog):
-        for addr, w in prog.words.items():
-            self.mem[addr:addr + 4] = w.to_bytes(4, "little")
-
-    def rd32(self, addr):
-        return int.from_bytes(self.mem[addr:addr + 4], "little")
-
-    def wr32(self, addr, v):
-        self.mem[addr:addr + 4] = u32(v).to_bytes(4, "little")
-
-    # -- arranque ---------------------------------------------------------
-    async def start(self):
-        dut = self.dut
-        cocotb.start_soon(Clock(dut.clk, CPU_CLK_NS, unit="ns").start())
-        dut.reset.value = 0
-        dut.mem_rdata.value = 0
-        dut.mem_rbusy.value = 0
-        dut.mem_wbusy.value = 0
-        dut.interrupt_request.value = 0
-        # 'cycles' y x4/x31 no se inicializan en el RTL (sólo con -DBENCH): los dejamos a 0
-        for sig_name in ("cycles",):
-            try:
-                getattr(dut, sig_name).value = 0
-            except Exception:
-                pass
-        for i in range(32):
-            try:
-                dut.regfile.u_sram.mem[i].value = 0
-            except Exception:
-                break
-        cocotb.start_soon(self._mem_model())
-
-    async def do_reset(self, cycles=5):
-        self.halted = False
-        self.fetch_trace.clear()
-        self.dut.reset.value = 0
-        await ClockCycles(self.dut.clk, cycles)
-        await FallingEdge(self.dut.clk)
-        self.dut.reset.value = 1
-
-    # -- modelo de memoria (muestrea en el flanco de bajada) ----------------
-    async def _mem_model(self):
-        dut = self.dut
-        rcnt = wcnt = 0
-        garbage = 0xDEADBEEF
-        while True:
-            await FallingEdge(dut.clk)
-            if geti(dut.reset) != 1:
-                rcnt = wcnt = 0
-                dut.mem_rbusy.value = 0
-                dut.mem_wbusy.value = 0
-                continue
-            addr = geti(dut.mem_addr)
-            rstrb = geti(dut.mem_rstrb, 0)
-            wmask = geti(dut.mem_wmask, 0)
-
-            # ---- escritura (wmask dura exactamente 1 ciclo) ----
-            if wmask:
-                if addr is None:
-                    self.errors.append("escritura con mem_addr indefinido")
-                else:
-                    base = addr & ~3 & ADDR_MASK
-                    wdata = geti(dut.mem_wdata)
-                    if wdata is None:
-                        self.errors.append("mem_wdata indefinido durante escritura")
-                        wdata = 0
-                    for lane in range(4):
-                        if wmask & (1 << lane):
-                            self.mem[base + lane] = (wdata >> (8 * lane)) & 0xFF
-                k = self.rng.randint(0, self.wbusy_max)
-                wcnt = k + 1 if k else 0
-            elif wcnt > 0:
-                wcnt -= 1
-            dut.mem_wbusy.value = 1 if wcnt > 0 else 0
-
-            # ---- lectura ----
-            if rstrb:
-                k = self.rng.randint(0, self.rbusy_max)
-                rcnt = k + 1 if k else 0
-                if geti(dut.state) == 1 and addr is not None:      # FETCH_INSTR
-                    self.fetch_trace.append(addr)
-                    if addr == self.halt_addr:
-                        self.halted = True
-            elif rcnt > 0:
-                rcnt -= 1
-            dut.mem_rbusy.value = 1 if rcnt > 0 else 0
-            if rcnt > 1:
-                dut.mem_rdata.value = garbage          # dato no válido mientras hay espera
-            elif addr is not None:
-                dut.mem_rdata.value = self.rd32(addr & ~3 & ADDR_MASK) if (addr & ADDR_MASK) < MEM_SIZE else 0
-            else:
-                dut.mem_rdata.value = 0
-
-    # -- ejecución ---------------------------------------------------------
-    async def run(self, prog, halt_addr, max_cycles=400000, settle=10):
-        self.load_prog(prog)
-        self.halt_addr = halt_addr
-        await self.do_reset()
-        for _ in range(max_cycles):
-            await RisingEdge(self.dut.clk)
-            if self.halted:
-                break
-        else:
-            raise AssertionError(f"timeout: no se llegó al halt (0x{halt_addr:x}); "
-                                 f"últimos PCs: {[hex(x) for x in self.fetch_trace[-6:]]}")
-        await ClockCycles(self.dut.clk, settle)
-        assert not self.errors, self.errors
-
-    def regs(self):
-        out = []
-        for i in range(32):
-            v = rf_value(self.dut, i)
-            out.append(v)
-        return out
-
-
-async def make_tb(dut, **kw):
-    tb = CoreTB(dut, **kw)
-    await tb.start()
-    return tb
-
-
-def check_results(tb, prog, expected, label):
+def check_results(dut, label):
+    """Palabras del buffer de resultados (RES_BASE...) contra las esperadas por el banco (exp_a)."""
+    n = int(dut.nexp.value)
     bad = []
-    for i, exp in enumerate(expected):
-        got = tb.rd32(RES_BASE + 4 * i)
-        if got != u32(exp):
-            bad.append((i, got, u32(exp)))
-    assert not bad, (f"{label}: {len(bad)}/{len(expected)} resultados incorrectos; primeros: "
-                     + ", ".join(f"#{i}: got=0x{g:08x} exp=0x{e:08x}" for i, g, e in bad[:6]))
+    for i in range(n):
+        want, got = int(dut.exp_a[i].value), rd32(dut, RES_BASE + 4 * i)
+        if got != want:
+            bad.append(f"#{i}: got=0x{got:08x} exp=0x{want:08x}")
+    assert not bad, f"{label}: {len(bad)}/{n} resultados incorrectos: " + "; ".join(bad[:6])
 
 
-# ==========================================================================
-# PRUEBAS DIRIGIDAS
-# ==========================================================================
+def check_regs(dut, label=""):
+    bad = []
+    for k in range(int(dut.exp_n.value)):
+        i, want = int(dut.exp_idx[k].value), int(dut.exp_val[k].value)
+        got = rf(dut, i) if i else 0
+        if got != want:
+            bad.append(f"x{i}=0x{(got or 0):08x} esp 0x{want:08x}")
+    assert not bad, f"{label}: " + "; ".join(bad[:6])
+
+
+async def run_tc(dut, tc, label, max_cycles=400_000, regs=False, **kw):
+    await build(dut, tc)
+    await run(dut, max_cycles, **kw)
+    check_results(dut, label)
+    if regs:
+        check_regs(dut, label)
+
+
+
+
 @cocotb.test()
 async def test_reset_and_first_fetch(dut):
-    """Tras reset el primer acceso debe ser una lectura de RESET_ADDR (0); sin escrituras."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.emit(I("addi", 1, 0, 5))
-    h = p.halt()
-    tb.load_prog(p)
-    tb.halt_addr = h
-    await tb.do_reset()
+    """Tras reset el primer fetch es en RESET_ADDR (0), el siguiente en 4; no hay escrituras y la instrucción se ejecuta."""
+    await build(dut, 1)
+    await do_reset(dut)
     await ClockCycles(dut.clk, 40)
-    assert tb.fetch_trace[0] == 0, f"primer fetch en 0x{tb.fetch_trace[0]:x}"
-    assert tb.fetch_trace[:3] == [0, 4, 4] or tb.fetch_trace[:2] == [0, 4], tb.fetch_trace[:4]
-    assert geti(dut.mem_wmask) == 0
-    assert rf_value(dut, 1) == 5
-
+    ft = [int(dut.ftrace[i].value) for i in range(min(int(dut.nft.value), 4))]
+    assert ft[0] == 0, f"primer fetch en 0x{ft[0]:x}, esperado 0"
+    assert ft[1] == 4, f"segundo fetch en 0x{ft[1]:x}, esperado 4"
+    assert geti(dut.mem_wmask) == 0, "no debe haber escrituras"
+    check_regs(dut, "x1")
 
 @cocotb.test()
 async def test_lui_auipc(dut):
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    exp = []
-    for imm in (0, 1, 0x12345, 0x7FFFF, 0x80000, 0xFFFFF, 0xABCDE):
-        p.emit(LUI(1, imm))
-        p.store_result(1)
-        exp.append(imm << 12)
-    # AUIPC (valores dentro de ADDR_WIDTH=24 bits => 24 bits significativos)
-    for imm in (0, 1, 0x00FFF, 0x0A5A5, 0x000FF):
-        pc = p.pc
-        p.emit(AUIPC(2, imm))
-        p.store_result(2)
-        exp.append((pc + (imm << 12)) & ADDR_MASK)
-    # destino x0 se ignora
-    p.emit(LUI(0, 0xFFFFF), AUIPC(0, 0x1234))
-    p.emit(R("add", 3, 0, 0))
-    p.store_result(3)
-    exp.append(0)
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, exp, "lui/auipc")
-
+    """LUI/AUIPC con inmediatos límite; escribir x0 no tiene efecto."""
+    await run_tc(dut, 2, "lui/auipc")
 
 @cocotb.test()
 async def test_auipc_addr_width_limitation(dut):
-    """DOCUMENTA una limitación: AUIPC devuelve PC+imm truncado a ADDR_WIDTH (24) bits.
-    En RV32I estricto el resultado completo tendría 32 bits. Sólo informa (no falla)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    pc = p.pc
-    p.emit(AUIPC(1, 0x12345))
-    p.store_result(1)
-    h = p.halt()
-    await tb.run(p, h)
-    got = tb.rd32(RES_BASE)
-    strict = u32(pc + (0x12345 << 12))
+    """AUIPC: el Quark trunca a ADDR_WIDTH=24 bits (diferencia respecto a RV32I estricto, por diseño)."""
+    await build(dut, 3)
+    await run(dut)
+    got, strict = rd32(dut, RES_BASE), int(dut.info[0].value)
     if got != strict:
-        dut._log.warning(f"AUIPC truncado a {ADDR_WIDTH} bits: got=0x{got:08x} RV32I-estricto=0x{strict:08x} "
-                         "(esperado por diseño del Quark)")
-    assert got == (strict & ADDR_MASK)
-
+        dut._log.info(f"AUIPC truncado a 24 bits: got=0x{got:08x} RV32I-estricto=0x{strict:08x} (esperado por diseño del Quark)")
+    assert got == strict & 0x00FFFFFF, f"AUIPC=0x{got:08x} esperado 0x{strict & 0xFFFFFF:08x}"
 
 @cocotb.test()
 async def test_alu_reg_all_ops(dut):
-    """ADD SUB SLL SLT SLTU XOR SRL SRA OR AND con operandos límite (valores esperados Python)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    exp = []
-    vals = CORNERS[:11]
-    for op in R_OPS:
-        for a in vals:
-            for b in vals:
-                p.emit(li(1, a), li(2, b), R(op, 3, 1, 2))
-                p.store_result(3)
-                exp.append(alu(op, a, b))
-    h = p.halt()
-    await tb.run(p, h, max_cycles=2_000_000)
-    check_results(tb, p, exp, "alu reg-reg")
-    # valores literales independientes del modelo Python
-    lit = {("sub", 0, 1): 0xFFFFFFFF, ("slt", 0x80000000, 1): 1, ("sltu", 0x80000000, 1): 0,
-           ("sra", 0x80000000, 31): 0xFFFFFFFF, ("srl", 0x80000000, 31): 1,
-           ("add", 0x7FFFFFFF, 1): 0x80000000}
-    for (op, a, b), v in lit.items():
-        assert alu(op, a, b) == v
-
+    """10 operaciones registro-registro x 11x11 combinaciones de operandos límite."""
+    await run_tc(dut, 4, "alu reg-reg", 3_000_000)
 
 @cocotb.test()
 async def test_alu_imm_all_ops(dut):
-    """ADDI SLTI SLTIU XORI ORI ANDI con inmediatos límite (signo extendido)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    exp = []
-    for op in I_OPS:
-        for a in CORNERS:
-            for imm in IMM_CORNERS:
-                p.emit(li(1, a), I(op, 3, 1, imm))
-                p.store_result(3)
-                exp.append(alu(op, a, sext(imm, 12)))
-    h = p.halt()
-    await tb.run(p, h, max_cycles=2_000_000)
-    check_results(tb, p, exp, "alu imm")
-
+    """6 operaciones con inmediato x 14 valores x 12 inmediatos límite."""
+    await run_tc(dut, 5, "alu imm", 3_000_000)
 
 @cocotb.test()
 async def test_shifts_all_amounts(dut):
-    """SLL/SRL/SRA y SLLI/SRLI/SRAI con los 32 desplazamientos (el reg-reg usa sólo rs2[4:0])."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    exp = []
-    vals = [0x80000001, 0x7FFFFFFF, 0xDEADBEEF, 0x00000001]
-    for a in vals:
-        for s in range(32):
-            for op in ("slli", "srli", "srai"):
-                p.emit(li(1, a), SH(op, 3, 1, s))
-                p.store_result(3)
-                exp.append(alu(op, a, s))
-            garbage = (0xABCD << 5) | s                # bits altos de rs2 deben ignorarse
-            for op in ("sll", "srl", "sra"):
-                p.emit(li(1, a), li(2, garbage), R(op, 3, 1, 2))
-                p.store_result(3)
-                exp.append(alu(op, a, garbage))
-    h = p.halt()
-    await tb.run(p, h, max_cycles=3_000_000)
-    check_results(tb, p, exp, "shifts")
-
+    """SLL/SRL/SRA e inmediatos SLLI/SRLI/SRAI con todos los desplazamientos 0..31."""
+    await run_tc(dut, 6, "shifts", 6_000_000)
 
 @cocotb.test()
 async def test_shift_rd_equals_rs(dut):
-    """Desplazamientos con rd==rs1 y rd==rs2 (el ALU usa un registro interno)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    p.emit(li(1, 0x80000000), SH("srai", 1, 1, 4))
-    p.store_result(1)
-    p.emit(li(2, 3), li(3, 0xF0), R("sll", 2, 3, 2))
-    p.store_result(2)
-    p.emit(li(4, 5), R("srl", 4, 4, 4))     # x4 >> 5 = 0
-    p.store_result(4)
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, [0xF8000000, 0xF0 << 3, 0], "shift rd==rs")
-
+    """Desplazamientos con rd == rs1 y rs1 == rs2."""
+    await run_tc(dut, 7, "shift rd==rs")
 
 @cocotb.test()
 async def test_branches_all(dut):
-    """BEQ BNE BLT BGE BLTU BGEU: tomada/no tomada, saltos hacia adelante."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    exp = []
-    vals = CORNERS[:10]
-    for op in BR_OPS:
-        for a in vals:
-            for b in vals:
-                # x3=1; b<op> a,b,+8 -> salta sobre 'addi x3,x0,0'; resultado 1 si se tomó
-                p.emit(li(1, a), li(2, b), I("addi", 3, 0, 1), B(op, 1, 2, 8), I("addi", 3, 0, 0))
-                p.store_result(3)
-                exp.append(int(br_taken(op, a, b)))
-    h = p.halt()
-    await tb.run(p, h, max_cycles=2_000_000)
-    check_results(tb, p, exp, "branches")
-
+    """6 branches x 100 pares de operandos (tomado / no tomado)."""
+    await run_tc(dut, 8, "branches", 3_000_000)
 
 @cocotb.test()
 async def test_branch_backward_loops(dut):
-    """Saltos hacia atrás (bucle suma 1..20 con BNE, y cuenta atrás con BGE/BLT)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    # sum = 0; i = 20; do { sum += i; i--; } while (i != 0)
-    p.emit(I("addi", 1, 0, 0), I("addi", 2, 0, 20))
-    p.emit(R("add", 1, 1, 2), I("addi", 2, 2, -1), B("bne", 2, 0, -8))
-    p.store_result(1)
-    # i=10; while (i >= 0) { i--; } -> -1 ; BGE hacia atrás
-    p.emit(I("addi", 3, 0, 10))
-    p.emit(I("addi", 3, 3, -1), B("bge", 3, 0, -4))
-    p.store_result(3)
-    # BLTU hacia atrás: i=0; do { i++ } while (i <u 7)
-    p.emit(I("addi", 4, 0, 0), I("addi", 5, 0, 7))
-    p.emit(I("addi", 4, 4, 1), B("bltu", 4, 5, -4))
-    p.store_result(4)
-    # offset largo hacia atrás/adelante (~2 KiB)
-    p.emit(I("addi", 6, 0, 0), JAL(0, 4 * 400))          # salta 400 palabras de NOP
-    skip_start = p.pc
-    for _ in range(399):
-        p.emit(I("addi", 6, 0, 0x7A))                    # no deben ejecutarse
-    p.emit(I("addi", 6, 6, 1))
-    p.store_result(6)
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, [210, 0xFFFFFFFF, 7, 1], "loops")
-
+    """Bucles con salto hacia atrás (BNE, BGE, BLTU) y JAL de 1.6 KB hacia adelante."""
+    await run_tc(dut, 9, "loops")
 
 @cocotb.test()
 async def test_branch_far_offsets(dut):
-    """Offsets extremos de B-type (+4092 adelante, -4096 atrás) y J-type largo."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    p.emit(I("addi", 1, 0, 1))
-    bpc = p.pc
-    p.emit(B("beq", 1, 1, 4092))                          # máximo salto hacia adelante
-    p.emit(I("addi", 3, 0, 0x7AD))                        # no debe ejecutarse
-    p.org(bpc + 4092)
-    p.emit(I("addi", 4, 0, 0x2A))
-    p.store_result(4)
-    X = 0x6000
-    p.emit(JAL(0, X - p.pc))                              # JAL largo hacia adelante
-    p.org(X)
-    p.emit(B("beq", 0, 0, -4096))                         # máximo salto hacia atrás
-    p.emit(I("addi", 3, 0, 0x7AD))                        # no debe ejecutarse (X+4)
-    p.org(X - 4096)
-    p.emit(I("addi", 7, 0, 0x33))
-    p.store_result(7)
-    p.store_result(3)                                     # x3 debe seguir en 0 si nada se saltó mal
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, [0x2A, 0x33, 0], "far offsets")
-
+    """Offsets de branch al límite (+4092 / -4096) y JAL lejano."""
+    await run_tc(dut, 10, "far offsets")
 
 @cocotb.test()
 async def test_jal(dut):
-    """JAL: enlace = PC+4, saltos adelante/atrás, llamada+retorno, rd=x0 no escribe."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    p.emit(I("addi", 6, 0, 0))
-    # A) adelante con enlace; las 2 instrucciones intermedias se saltan
-    a_pc = p.pc
-    p.emit(JAL(5, 12))
-    p.emit(I("addi", 6, 0, 0x7AD), I("addi", 6, 0, 0x7AD))
-    p.store_result(5)                                     # enlace = a_pc+4
-    p.store_result(6)                                     # sigue en 0
-    # B) llamada a subrutina y retorno con JALR
-    c = p.pc
-    p.emit(JAL(1, 8))                                     # -> func (c+8)
-    p.emit(JAL(0, 12))                                    # tras el retorno: -> done (c+16)
-    p.emit(I("addi", 7, 0, 0x55))                         # func
-    p.emit(JALR(0, 1, 0))                                 # ret -> c+4
-    p.store_result(7)                                     # done
-    p.store_result(1)                                     # x1 = c+4
-    # C) salto hacia atrás
-    d = p.pc
-    p.emit(JAL(0, 12))                                    # -> jumper (d+12)
-    p.emit(I("addi", 8, 0, 0x66))                         # back  (d+4)
-    p.emit(JAL(0, 8))                                     # -> after (d+16)
-    p.emit(JAL(0, -8))                                    # jumper: -> back (d+4)
-    p.store_result(8)                                     # after
-    # D) rd = x0: x0 sigue valiendo 0
-    p.emit(JAL(0, 4), R("add", 11, 0, 0))
-    p.store_result(11)
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, [a_pc + 4, 0, 0x55, c + 4, 0x66, 0], "jal")
-
+    """JAL: enlace PC+4, salto adelante/atrás, rd = x0."""
+    await run_tc(dut, 11, "jal")
 
 @cocotb.test()
 async def test_jalr(dut):
-    """JALR: bit0 del destino se fuerza a 0, imm negativo/positivo, rd==rs1, rd=x0, enlace=PC+4."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    T1, T2, T3 = 0x1000, 0x1100, 0x1200
-    p.emit(I("addi", 7, 0, 0))
-    # a) destino impar
-    p.emit(li(5, T1 | 1))
-    j = p.pc
-    p.emit(JALR(6, 5, 0))
-    link_a = j + 4
-    p.emit(I("addi", 7, 0, 0x7AD))                        # no debe ejecutarse
-    p.org(T1)
-    p.store_result(6)
-    p.store_result(7)
-    # b) imm negativo y rd == rs1
-    p.emit(li(9, T2 + 0x40))
-    j = p.pc
-    p.emit(JALR(9, 9, -0x40))
-    link_b = j + 4
-    p.emit(I("addi", 7, 0, 0x7AD))                        # no debe ejecutarse
-    p.org(T2)
-    p.store_result(9)
-    # c) rd = x0, imm positivo grande
-    p.emit(li(10, T3 - 0x7F0))
-    p.emit(JALR(0, 10, 0x7F0))
-    p.emit(I("addi", 7, 0, 0x7AD))                        # no debe ejecutarse
-    p.org(T3)
-    p.emit(R("add", 11, 0, 0))
-    p.store_result(11)
-    p.store_result(7)
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, [link_a, 0, link_b, 0, 0], "jalr")
-
+    """JALR: destino (rs1+imm)&~1, enlace PC+4, rd == rs1, offsets extremos."""
+    await run_tc(dut, 12, "jalr")
 
 @cocotb.test()
 async def test_load_store_all_widths(dut):
-    """LB LBU LH LHU LW / SB SH SW en todos los desplazamientos, con extensión de signo."""
-    tb = await make_tb(dut)
-    base = DATA_BASE + 0x4000
-    pattern = [0x80FF7F01, 0x01028384, 0xFFFF0000, 0x00007FFF]
-    for i, w in enumerate(pattern):
-        tb.wr32(base + 4 * i, w)
-    mem0 = bytes(tb.mem[base:base + 16])
-    p = Prog()
-    p.init_results()
-    p.emit(li(1, base))
-    exp = []
-    for op, size in (("lb", 1), ("lbu", 1), ("lh", 2), ("lhu", 2), ("lw", 4)):
-        for off in range(0, 16, size):
-            p.emit(L(op, 3, 1, off))
-            p.store_result(3)
-            raw = int.from_bytes(mem0[off:off + size], "little")
-            exp.append(u32(sext(raw, 8 * size)) if op in ("lb", "lh") else raw)
-    # offsets negativos
-    p.emit(li(2, base + 16))
-    for op, off, size in (("lw", -16, 4), ("lh", -14, 2), ("lbu", -13, 1), ("lb", -1, 1)):
-        p.emit(L(op, 3, 2, off))
-        p.store_result(3)
-        a = 16 + off
-        raw = int.from_bytes(mem0[a:a + size], "little")
-        exp.append(u32(sext(raw, 8 * size)) if op in ("lb", "lh") else raw)
-    # rd == rs1 (la dirección no debe verse afectada por escrituras intermedias)
-    p.emit(li(4, base + 4))
-    p.emit(L("lw", 4, 4, 0))
-    p.store_result(4)
-    exp.append(int.from_bytes(mem0[4:8], "little"))
-    # carga a x0 no cambia x0
-    p.emit(L("lw", 0, 1, 0), R("add", 5, 0, 0))
-    p.store_result(5)
-    exp.append(0)
-    h = p.halt()
-    await tb.run(p, h, max_cycles=1_000_000)
-    check_results(tb, p, exp, "loads")
-
+    """LB/LBU/LH/LHU/LW con signo y todos los desplazamientos, offsets negativos, rd = x0."""
+    await run_tc(dut, 13, "loads", 3_000_000)
 
 @cocotb.test()
 async def test_store_widths_and_lanes(dut):
-    """SB/SH/SW escriben sólo los bytes correctos (wmask + replicación de mem_wdata)."""
-    tb = await make_tb(dut)
-    base = DATA_BASE + 0x8000
-    for i in range(8):
-        tb.wr32(base + 4 * i, 0xAABBCCDD)
-    ref = bytearray(tb.mem[base:base + 32])
-    p = Prog()
-    p.emit(li(1, base), li(2, 0x11223344))
-    ops = [("sb", 0), ("sb", 5), ("sb", 10), ("sb", 15)]            # un SB en cada carril 0..3
-    ops += [("sh", 8), ("sh", 14), ("sw", 16), ("sb", 23), ("sh", 26), ("sb", 28)]
-    for op, off in ops:
-        p.emit(S(op, 2, 1, off))
-        n = {"sb": 1, "sh": 2, "sw": 4}[op]
-        ref[off:off + n] = (0x11223344 & ((1 << (8 * n)) - 1)).to_bytes(n, "little")
-    # offset negativo
-    p.emit(li(3, base + 32), li(4, 0x99), S("sb", 4, 3, -1))
-    h = p.halt()
-    await tb.run(p, h)
-    assert tb.mem[base:base + 32 - 1] == ref[:31], \
-        f"memoria incorrecta tras stores:\n got={tb.mem[base:base+32].hex()}\n exp={bytes(ref).hex()}"
-    assert tb.mem[base + 31] == 0x99
-
+    """SB/SH/SW en todos los carriles: sólo cambian los bytes escritos."""
+    await build(dut, 14)
+    await run(dut)
+    base = int(dut.info[0].value)
+    bad = [f"byte {i}: got={int(dut.mem[base + i].value):02x} exp={int(dut.exp_m[i].value):02x}"
+           for i in range(32) if int(dut.mem[base + i].value) != int(dut.exp_m[i].value)]
+    assert not bad, "bytes de memoria distintos tras stores: " + "; ".join(bad[:5])
 
 @cocotb.test()
 async def test_x0_hardwired_zero(dut):
-    """x0 siempre vale 0 sin importar qué instrucción intente escribirlo."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    p.emit(I("addi", 0, 0, 5), I("ori", 0, 0, -1), R("add", 0, 0, 0), SH("slli", 0, 0, 3))
-    p.emit(LUI(0, 0x12345), JAL(0, 4), L("lw", 0, 31, 0))
-    p.emit(R("add", 1, 0, 0))
-    p.store_result(1)
-    p.emit(R("sub", 2, 0, 31))      # 0 - x31
-    p.store_result(2)
-    h = p.halt()
-    await tb.run(p, h)
-    check_results(tb, p, [0, u32(-RES_BASE)], "x0")
-    assert rf_value(dut, 0) == 0   # x0 nunca se escribe en la SRAM
-
+    """x0 vale siempre 0 aunque se escriba; no se almacena en la SRAM."""
+    await run_tc(dut, 15, "x0")
+    assert rf(dut, 0) == 0, "x0 nunca debe escribirse en la SRAM"
 
 @cocotb.test()
-async def test_rdcycle_and_system(dut):
-    """RDCYCLE devuelve el contador de ciclos (monótono). ECALL/EBREAK actúan como NOP (rd=x0)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    N = 5
-    p.emit(RDCYCLE(1))
-    p.emit([NOP] * N)
-    p.emit(RDCYCLE(2))
-    p.store_result(1)
-    p.store_result(2)
-    p.emit(RDCYCLE(3), ECALL, EBREAK, RDCYCLE(4))
-    p.store_result(3)
-    p.store_result(4)
-    h = p.halt()
-    await tb.run(p, h)
-    c1, c2, c3, c4 = (tb.rd32(RES_BASE + 4 * i) for i in range(4))
-    assert c2 > c1, f"cycles no crece: {c1} -> {c2}"
-    # sin esperas, cada instrucción simple tarda 3 + RF_EXTRA ciclos
-    # (FETCH, WAIT_INSTR, READ_REGS, EXECUTE)
+async def test_rdcycle_monotonic_and_cpi(dut):
+    """RDCYCLE crece y la diferencia entre lecturas es exacta: (3 + READ_REGS) ciclos por instrucción sin esperas."""
+    await build(dut, 16)
+    await run(dut)
+    n = int(dut.info[0].value)
+    c1, c2, c3, c4 = (rd32(dut, RES_BASE + 4 * i) for i in range(4))
     cpi = 3 + RF_EXTRA
-    assert c2 - c1 == cpi * (N + 1), f"Δcycles={c2 - c1}, esperado {cpi * (N + 1)}"
-    assert c4 - c3 == cpi * 3, f"ECALL/EBREAK deberían ser NOP de {cpi} ciclos: Δ={c4 - c3}"
-
+    assert c2 > c1, "cycles no crece"
+    assert c2 - c1 == cpi * (n + 1), f"delta N NOP + RDCYCLE = {c2 - c1}, esperado {cpi * (n + 1)}"
+    assert c4 - c3 == cpi * 3, f"delta 2 NOP + RDCYCLE = {c4 - c3}, esperado {cpi * 3}"
 
 @cocotb.test()
 async def test_cycles_per_instruction(dut):
-    """Regresión de latencias (sin esperas): ALU=3+X, load/store=4+X, shift de s bits = s+4+X (X = RF_EXTRA)."""
-    tb = await make_tb(dut)
-    p = Prog()
-    p.init_results()
-    p.emit(li(1, DATA_BASE + 0x100), li(2, 0x80000000), li(6, 0))
-    probes = [("alu", I("addi", 3, 3, 1)), ("lw", L("lw", 4, 1, 0)), ("sw", S("sw", 2, 1, 0)),
-              ("slli0", SH("slli", 5, 2, 0)), ("slli1", SH("slli", 5, 2, 1)), ("srai31", SH("srai", 5, 2, 31)),
-              ("beq_nt", B("beq", 2, 0, 8)), ("beq_t", B("beq", 0, 0, 8)), ("jal", JAL(0, 4))]
-    exp = {}
-    for name, ins in probes:
-        p.emit(RDCYCLE(7), ins)
-        if name == "beq_t":
-            p.emit(NOP)
-        p.emit(RDCYCLE(8), R("sub", 9, 8, 7))
-        p.store_result(9)
-    h = p.halt()
-    await tb.run(p, h)
-    got = {n: tb.rd32(RES_BASE + 4 * i) for i, (n, _) in enumerate(probes)}
-    # Δ incluye la propia instrucción RDCYCLE (cpi ciclos) + la sonda
-    cpi = 3 + RF_EXTRA
-    dut._log.info(f"Δ ciclos (incluye RDCYCLE={cpi}): " + ", ".join(f"{k}={v}" for k, v in got.items()))
-    x = RF_EXTRA
-    assert got["alu"] == cpi + 3 + x
-    assert got["lw"] == cpi + 4 + x and got["sw"] == cpi + 4 + x
-    assert got["slli0"] == cpi + 4 + x and got["slli1"] == cpi + 5 + x and got["srai31"] == cpi + 35 + x
-    assert got["beq_nt"] == cpi + 3 + x and got["beq_t"] == cpi + 3 + x and got["jal"] == cpi + 3 + x
-
+    """Ciclos por clase de instrucción sin estados de espera (RDCYCLE antes y después de cada una)."""
+    await build(dut, 17)
+    await run(dut)
+    g = [rd32(dut, RES_BASE + 4 * i) for i in range(9)]
+    cpi, x = 3 + RF_EXTRA, RF_EXTRA
+    dut._log.info(f"delta ciclos (incluye RDCYCLE={cpi}): alu={g[0]} lw={g[1]} sw={g[2]} slli0={g[3]} slli1={g[4]} srai31={g[5]} "
+                  f"beq_nt={g[6]} beq_t={g[7]} jal={g[8]}")
+    exp = [cpi + 3 + x, cpi + 4 + x, cpi + 4 + x, cpi + 4 + x, cpi + 5 + x, cpi + 35 + x, cpi + 3 + x, cpi + 3 + x, cpi + 3 + x]
+    names = ["alu", "lw", "sw", "slli 0", "slli 1", "srai 31", "beq no tomado", "beq tomado", "jal"]
+    bad = [f"{n}: {a} (esp {b})" for n, a, b in zip(names, g, exp) if a != b]
+    assert not bad, "; ".join(bad)
 
 @cocotb.test()
 async def test_program_fibonacci(dut):
-    """Programa 'real': Fibonacci iterativo + suma de arreglo en memoria con bucles/loads/stores."""
-    tb = await make_tb(dut)
-    arr = DATA_BASE + 0x100
-    for i in range(16):
-        tb.wr32(arr + 4 * i, (i + 1) * 0x101)
-    p = Prog()
-    p.init_results()
-    # fib(20) = 6765
-    p.emit(I("addi", 1, 0, 0), I("addi", 2, 0, 1), I("addi", 3, 0, 20))
-    loop = p.pc
-    p.emit(R("add", 4, 1, 2), R("add", 1, 0, 2), R("add", 2, 0, 4), I("addi", 3, 3, -1),
-           B("bne", 3, 0, loop - (p.pc + 16)))
-    p.store_result(1)
-    # suma arreglo
-    p.emit(li(5, arr), I("addi", 6, 0, 16), I("addi", 7, 0, 0))
-    loop2 = p.pc
-    p.emit(L("lw", 8, 5, 0), R("add", 7, 7, 8), I("addi", 5, 5, 4), I("addi", 6, 6, -1),
-           B("bne", 6, 0, loop2 - (p.pc + 16)))
-    p.store_result(7)
-    # copia con SB byte a byte (memcpy de 8 bytes) y verificación
-    p.emit(li(5, arr), li(9, arr + 0x100), I("addi", 6, 0, 8))
-    loop3 = p.pc
-    p.emit(L("lbu", 8, 5, 0), S("sb", 8, 9, 0), I("addi", 5, 5, 1), I("addi", 9, 9, 1), I("addi", 6, 6, -1),
-           B("bne", 6, 0, loop3 - (p.pc + 20)))
-    p.emit(li(9, arr + 0x100), L("lw", 10, 9, 0), L("lw", 11, 9, 4))
-    p.store_result(10)
-    p.store_result(11)
-    h = p.halt()
-    await tb.run(p, h)
-    src = tb.mem[arr:arr + 8]
-    check_results(tb, p, [6765, sum((i + 1) * 0x101 for i in range(16)),
-                          int.from_bytes(src[0:4], "little"), int.from_bytes(src[4:8], "little")], "programa")
-
-
-async def random_vs_iss(dut, seed, n_items, rbusy, wbusy):
-    rng = random.Random(seed)
-    tb = await make_tb(dut, rbusy_max=rbusy, wbusy_max=wbusy, seed=seed + 1000)
-    prog, halt = gen_random_program(rng, n_items)
-    # datos iniciales aleatorios
-    for off in range(0, 0x400, 4):
-        tb.wr32(DATA_BASE + 0x200 - 0x200 + off, rng.getrandbits(32))
-    iss_mem = bytearray(MEM_SIZE)
-    for addr, w in prog.words.items():
-        iss_mem[addr:addr + 4] = w.to_bytes(4, "little")
-    iss_mem[DATA_BASE:DATA_BASE + 0x400] = tb.mem[DATA_BASE:DATA_BASE + 0x400]
-    iss = ISS(iss_mem)
-    iss.run(halt)
-
-    await tb.run(prog, halt, max_cycles=300000)
-
-    # 1) traza de PCs (comprueba todos los saltos/branches/jalr)
-    hw_trace = []
-    for a in tb.fetch_trace:
-        hw_trace.append(a)
-        if a == halt:
-            break
-    assert hw_trace == iss.trace, _first_diff(hw_trace, iss.trace, "traza de PC")
-    # 2) registros
-    hw = tb.regs()
-    for i in range(32):
-        assert hw[i] == iss.x[i], f"seed={seed}: x{i} hw={hw[i]} iss=0x{iss.x[i]:08x}"
-    # 3) memoria de datos
-    assert tb.mem[DATA_BASE:DATA_BASE + 0x400] == iss_mem[DATA_BASE:DATA_BASE + 0x400], \
-        f"seed={seed}: memoria de datos distinta"
-
-
-def _first_diff(a, b, what):
-    for i, (x, y) in enumerate(zip(a, b)):
-        if x != y:
-            return f"{what}: diverge en paso {i}: hw=0x{x:x} iss=0x{y:x}"
-    return f"{what}: longitudes distintas hw={len(a)} iss={len(b)}"
-
+    """Programa pequeño: Fibonacci(20), suma de arreglo y copia de bytes."""
+    await run_tc(dut, 18, "programa")
 
 @cocotb.test()
 async def test_random_vs_iss_no_wait(dut):
-    """Aleatorio diferencial, sin estados de espera."""
-    n = int(os.environ.get("N_RANDOM", "12"))
-    for s in range(n):
-        await random_vs_iss(dut, seed=100 + s, n_items=250, rbusy=0, wbusy=0)
-
+    """12 programas aleatorios de 250 elementos (ALU, loads/stores, saltos) sin esperas: traza de PC, 32 registros y memoria = ISS."""
+    await build(dut, 19, 0)
+    n = int(dut.nsub.value)
+    for sub in range(n):
+        await build(dut, 19, sub)
+        assert int(dut.info[1].value) == 0, "el ISS del banco no pudo ejecutar el programa"
+        await run(dut, 600_000)
+        # traza de PC (fetch) contra el ISS
+        nit = int(dut.info[0].value)
+        halt = int(dut.halt_addr.value)
+        hw = []
+        for i in range(min(int(dut.nft.value), 65536)):
+            hw.append(int(dut.ftrace[i].value))
+            if hw[-1] == halt:
+                break
+        iss = [int(dut.iss_trace[i].value) for i in range(nit)]
+        if hw != iss:
+            i = next((k for k, (a, b) in enumerate(zip(hw, iss)) if a != b), min(len(hw), len(iss)))
+            raise AssertionError(f"caso {sub}: traza de PC distinta en el paso {i}: hw={[hex(x) for x in hw[i:i+3]]} iss={[hex(x) for x in iss[i:i+3]]}")
+        check_regs(dut, f"caso {sub} registros vs ISS")
+        dmem = [int(dut.mem[0x20000 + o].value) for o in range(0x400)]
+        dref = [int(dut.iss_mem[0x20000 + o].value) for o in range(0x400)]
+        assert dmem == dref, f"caso {sub}: memoria de datos distinta del ISS"
 
 @cocotb.test()
 async def test_random_vs_iss_with_wait_states(dut):
-    """Aleatorio diferencial con mem_rbusy/mem_wbusy aleatorios (como la SPI-RAM/Flash)."""
-    n = int(os.environ.get("N_RANDOM", "12"))
-    for s in range(n):
-        await random_vs_iss(dut, seed=500 + s, n_items=250, rbusy=4, wbusy=4)
+    """Igual con estados de espera aleatorios en lectura y escritura (como la SPI)."""
+    await build(dut, 20, 0)
+    n = int(dut.nsub.value)
+    for sub in range(n):
+        await build(dut, 20, sub)
+        assert int(dut.info[1].value) == 0, "el ISS del banco no pudo ejecutar el programa"
+        await run(dut, 600_000)
+        # traza de PC (fetch) contra el ISS
+        nit = int(dut.info[0].value)
+        halt = int(dut.halt_addr.value)
+        hw = []
+        for i in range(min(int(dut.nft.value), 65536)):
+            hw.append(int(dut.ftrace[i].value))
+            if hw[-1] == halt:
+                break
+        iss = [int(dut.iss_trace[i].value) for i in range(nit)]
+        if hw != iss:
+            i = next((k for k, (a, b) in enumerate(zip(hw, iss)) if a != b), min(len(hw), len(iss)))
+            raise AssertionError(f"caso {sub}: traza de PC distinta en el paso {i}: hw={[hex(x) for x in hw[i:i+3]]} iss={[hex(x) for x in iss[i:i+3]]}")
+        check_regs(dut, f"caso {sub} registros vs ISS")
+        dmem = [int(dut.mem[0x20000 + o].value) for o in range(0x400)]
+        dref = [int(dut.iss_mem[0x20000 + o].value) for o in range(0x400)]
+        assert dmem == dref, f"caso {sub}: memoria de datos distinta del ISS"
+
+@cocotb.test()
+async def test_csr_mtvec_mstatus_rw(dut):
+    """CSRRW/S/C y sus variantes inmediatas sobre mtvec (ADDR_WIDTH bits) y mstatus.MIE."""
+    await run_tc(dut, 21, "csr rw")
+
+@cocotb.test()
+async def test_csr_mepc_mcause_readonly(dut):
+    """mepc y mcause no son escribibles por software; cycleh arranca en 0."""
+    await run_tc(dut, 22, "csr ro")
+
+@cocotb.test()
+async def test_irq_taken_mepc_mcause_mret(dut):
+    """IRQ con MIE=1: salta a mtvec, mcause=1 en el handler, mepc apunta a main, MRET retorna."""
+    await build(dut, 23)
+    await run(dut, irq_at=[100])
+    assert rd32(dut, RES_BASE) == 20, "main no completó (x5 != 20)"
+    assert rd32(dut, RES_BASE + 4) == 1, "el handler debía correr una vez"
+    mepc = rd32(dut, RES_BASE + 8)
+    assert mepc != 0 and mepc < 0x200 and mepc % 4 == 0, f"mepc=0x{mepc:x} debe apuntar a la instrucción siguiente de main (alineada)"
+    assert rd32(dut, RES_BASE + 12) == 0x80000000, "mcause=1 dentro del handler"
+    assert rd32(dut, RES_BASE + 16) == 0, "mcause=0 tras MRET"
+    assert rd32(dut, RES_BASE + 20) == mepc, "mepc se conserva tras MRET"
+
+@cocotb.test()
+async def test_irq_return_with_ecall(dut):
+    """ECALL en el handler se ejecuta como MRET (PC <- mepc), mcause vuelve a 0."""
+    await build(dut, 24)
+    await run(dut, irq_at=[100])
+    assert rd32(dut, RES_BASE) == 20 and rd32(dut, RES_BASE + 4) == 1, "main completo y handler una vez"
+    assert rd32(dut, RES_BASE + 16) == 0, "mcause=0 tras ECALL"
+
+@cocotb.test()
+async def test_irq_return_with_ebreak(dut):
+    """EBREAK en el handler se ejecuta como MRET (PC <- mepc), mcause vuelve a 0."""
+    await build(dut, 25)
+    await run(dut, irq_at=[100])
+    assert rd32(dut, RES_BASE) == 20 and rd32(dut, RES_BASE + 4) == 1, "main completo y handler una vez"
+    assert rd32(dut, RES_BASE + 16) == 0, "mcause=0 tras EBREAK"
+
+@cocotb.test()
+async def test_irq_masked_when_mie0(dut):
+    """Con MIE=0 la interrupción no se atiende."""
+    await build(dut, 26)
+    await run(dut, irq_at=[100])
+    assert rd32(dut, RES_BASE) == 20 and rd32(dut, RES_BASE + 4) == 0, "con MIE=0 el handler no debe correr"
+
+@cocotb.test()
+async def test_irq_pending_taken_after_enable(dut):
+    """La petición queda recordada (sticky) mientras MIE=0 y se atiende al habilitar MIE."""
+    await build(dut, 27)
+    await run(dut, irq_at=[30])
+    assert rd32(dut, RES_BASE) == 0, "con MIE=0 no se atiende"
+    assert rd32(dut, RES_BASE + 4) == 1, "atendida una vez al habilitar MIE"
+
+@cocotb.test()
+async def test_irq_no_nesting_second_waits_mret(dut):
+    """2ª petición durante el handler (mcause=1): no anida, se atiende tras el MRET (handler dos veces)."""
+    await build(dut, 28)
+    await run(dut, irq_at=[100, 130])
+    assert rd32(dut, RES_BASE) == 20 and rd32(dut, RES_BASE + 4) == 2, "main completo y handler dos veces (sin anidar)"
+
+@cocotb.test()
+async def test_ecall_without_irq_jumps_to_mepc(dut):
+    """Sin interrupción previa mepc=0: ECALL salta a RESET_ADDR (ya no es NOP)."""
+    await build(dut, 29)
+    await do_reset(dut)
+    await ClockCycles(dut.clk, 200)
+    ft = [int(dut.ftrace[i].value) for i in range(3)]
+    assert ft == [0, 4, 0], f"fetch {ft}: tras ECALL el PC debía volver a mepc = 0"
+    assert rf(dut, 6) != 0x7AD, "la instrucción tras ECALL no debe ejecutarse"

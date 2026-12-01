@@ -27,8 +27,9 @@ module spi_bus_mon (
     integer      rm_nrise [0:MAXT-1];
     reg [31:0]   rm_wdata [0:MAXT-1];
     // ---- tiempos de la transaccion en curso / ultima (por dispositivo) ----
-    realtime     fl_rise_t [0:255]; realtime fl_fall_t [0:255];
-    realtime     rm_rise_t [0:255]; realtime rm_fall_t [0:255];
+    // instantes de SCK en ps (reg de 64 bits: cocotb no puede leer arreglos `realtime` por VPI)
+    reg [63:0]   fl_rise_t [0:255]; reg [63:0] fl_fall_t [0:255];
+    reg [63:0]   rm_rise_t [0:255]; reg [63:0] rm_fall_t [0:255];
     integer      fl_nr_now = 0, fl_nf_now = 0, rm_nr_now = 0, rm_nf_now = 0;   // pulsos de la tx actual
     reg [7:0]    c_cmd;  reg [23:0] c_addr; reg [7:0] c_mode; reg [31:0] c_wd;
     // ---- invariantes ----
@@ -47,14 +48,14 @@ module spi_bus_mon (
 
     always @(posedge sck) begin
         if (act_f) begin
-            if (fl_nr_now < 256) fl_rise_t[fl_nr_now] = $realtime;
+            if (fl_nr_now < 256) fl_rise_t[fl_nr_now] = $realtime * 1000.0;
             if      (fl_nr_now < 8)  c_cmd  = {c_cmd[6:0], io_o[0]};
             else if (fl_nr_now < 14) c_addr = {c_addr[19:0], io_o};
             else if (fl_nr_now < 16) c_mode = {c_mode[3:0], io_o};
             fl_nr_now = fl_nr_now + 1;
         end
         if (act_r) begin
-            if (rm_nr_now < 256) rm_rise_t[rm_nr_now] = $realtime;
+            if (rm_nr_now < 256) rm_rise_t[rm_nr_now] = $realtime * 1000.0;
             if      (rm_nr_now < 8)  c_cmd  = {c_cmd[6:0], io_o[0]};
             else if (rm_nr_now < 32) c_addr = {c_addr[22:0], io_o[0]};
             else if (c_cmd == 8'h02 && rm_nr_now < 64) c_wd = {c_wd[30:0], io_o[0]};
@@ -62,8 +63,8 @@ module spi_bus_mon (
         end
     end
     always @(negedge sck) begin
-        if (act_f && fl_nf_now < 256) begin fl_fall_t[fl_nf_now] = $realtime; fl_nf_now = fl_nf_now + 1; end
-        if (act_r && rm_nf_now < 256) begin rm_fall_t[rm_nf_now] = $realtime; rm_nf_now = rm_nf_now + 1; end
+        if (act_f && fl_nf_now < 256) begin fl_fall_t[fl_nf_now] = $realtime * 1000.0; fl_nf_now = fl_nf_now + 1; end
+        if (act_r && rm_nf_now < 256) begin rm_fall_t[rm_nf_now] = $realtime * 1000.0; rm_nf_now = rm_nf_now + 1; end
     end
 
     always @(posedge cs_f_n) if (fl_open && nf < MAXT) begin

@@ -1,85 +1,53 @@
 # SPDX-License-Identifier: Apache-2.0
-# Pruebas de femto_UN con testbenches Verilog nativos (iverilog + vvp + GTKWave).
-# Estructura del flujo tomada del Makefile de https://github.com/cicamargoba/VLSI/tree/main/femtoRV
-# (iverilog -> a.out -> vvp -> gtkwave); aqui cada prueba corre en su propia simulacion y guarda su .fst.
-#
-#   make                    # todo (unit, integration, functional, e2e, acceptance)
-#   make unit | integration | functional | e2e | acceptance
-#   make unit_quark  unit_regfile  unit_multidrop  unit_uart  integration_isa ...
-#   make acceptance T=3     # solo la prueba 3 del nivel
-#   make wave F=results/standard/integration/01_*.fst   # abre GTKWave con test_femto.gtkw
-#   make report | clean      JOBS=4 para paralelizar
-
-SRC      ?= $(abspath ../src)
+# Suite de verificacion femto_UN: cocotb (estimulo, lectura de registros / senales y assert) + banco Verilog nativo
+# (modelos de flash QSPI, SPI RAM, UART y monitor del bus: tb/, procedencia y licencias en tb/models/README.md).
+#   make unit | integration | functional | e2e | acceptance | all        (por defecto: acceptance, lo que corre el CI)
+#   make unit-quark | unit-regfile | unit-multidrop | unit-uart | unit-ram | integration-isa
+#   make acceptance T=req05        # solo las pruebas cuyo nombre case con la expresion regular T
+#   make wave F=results/standard/acceptance/05_test_req05a_....fst        # GTKWave con test_femto.gtkw
+#   make native                    # ademas existen testbenches Verilog autonomos (Makefile.native), sin cocotb
+#   JOBS=4 paraleliza las pruebas de un nivel (cada una es una simulacion independiente).
+.DEFAULT_GOAL := acceptance
+SRC      ?= $(abspath $(CURDIR)/../src)
 PROFILE  ?= standard
-RES      ?= results/$(PROFILE)
 JOBS     ?= 1
-IVERILOG ?= iverilog
-VVP      ?= vvp
 GTKWAVE  ?= gtkwave
-IVFLAGS  ?= -g2012 -DSIM -Wno-timescale -I lib
+export PATH := $(HOME)/opt/iverilog-12/bin:$(PATH)
+export PYTHONPATH := $(CURDIR):$(CURDIR)/unit:$(CURDIR)/integration:$(CURDIR)/functional:$(CURDIR)/e2e:$(CURDIR)/acceptance:$(CURDIR)/tools
+MACROS   = $(abspath $(SRC)/../macros)
+RF_SRC   = $(SRC)/femto_regfile_sram.v $(MACROS)/sky130_sram_32x32_1rw1r.v
+SOC_SRC  = $(SRC)/femto.v $(SRC)/femtorv32_quark.v $(RF_SRC) $(SRC)/perip_uart.v $(SRC)/uart.v $(SRC)/MappedSPIMultidrop.v
+# modelos Verilog del entorno (flash QSPI PicoSoC, SPI RAM, monitor UART PicoSoC, observador del bus)
+MODELS   = $(CURDIR)/tb/models/spiflash.v $(CURDIR)/tb/models/uart_mon.v $(CURDIR)/tb/spi_bus_mon.v $(CURDIR)/fpga/fpga_models.v
+SOC_BASE = $(SOC_SRC) $(MODELS)
+RES      = $(CURDIR)/results/$(PROFILE)
+DUMP     = $(CURDIR)/tb/fst_dump.v
+INC      = -I $(CURDIR)/tb -DBENCH_COCOTB
 
-# --- fuentes del diseno (igual que el Makefile de VLSI: lista OBJS) ---
-OBJS      = $(SRC)/femto.v $(SRC)/femtorv32_quark.v $(SRC)/femto_regfile_sram.v \
-            $(SRC)/perip_uart.v $(SRC)/uart.v $(SRC)/MappedSPIMultidrop.v \
-            $(abspath ../macros/sky130_sram_32x32_1rw1r.v)
-# --- modelos de simulacion (procedencia: lib/models/README.md) ---
-SIM_OBJS  = lib/models/spiflash.v lib/models/uart_mon.v lib/spi_bus_mon.v fpga/fpga_models.v
+# $(call RUN,nivel,toplevel,modulo_python,fuentes,args-extra)
+define RUN
+@mkdir -p $(RES)
+SIM_BUILD=sim_build/$(1) TOPLEVEL=$(2) COCOTB_TEST_MODULES=$(3) VERILOG_SOURCES="$(4)" COMPILE_ARGS="$(5)" \
+  $(MAKE) -f Makefile.sim sim_build/$(1)/sim.vvp
+SIM_BUILD=sim_build/$(1) TOPLEVEL=$(2) COCOTB_TEST_MODULES=$(3) VERILOG_SOURCES="$(4)" COMPILE_ARGS="$(5)" \
+  MAKE_SIM="$(MAKE) -f Makefile.sim FST=-fst" sh tools/run_cocotb_level.sh $(1) $(CURDIR)/$(6) $(RES) $(JOBS) "$(T)"
+endef
 
-LEVELS = unit_quark unit_regfile unit_multidrop unit_uart integration_soc integration_isa functional e2e acceptance
-unit_quark_TB       = unit/tb_unit_quark.v
-unit_regfile_TB     = unit/tb_unit_regfile.v
-unit_multidrop_TB   = unit/tb_unit_multidrop.v
-unit_uart_TB        = unit/tb_unit_uart.v
-integration_soc_TB  = integration/tb_integration.v
-integration_isa_TB  = integration/tb_integration_isa.v
-functional_TB       = functional/tb_functional.v
-e2e_TB              = e2e/tb_e2e.v
-acceptance_TB       = acceptance/tb_acceptance.v
-# el DUT de las pruebas unitarias no es el SoC completo
-unit_quark_SRC      = $(SRC)/femtorv32_quark.v $(SRC)/femto_regfile_sram.v $(abspath ../macros/sky130_sram_32x32_1rw1r.v)
-unit_regfile_SRC    = $(SRC)/femto_regfile_sram.v $(abspath ../macros/sky130_sram_32x32_1rw1r.v)
-unit_multidrop_SRC  = $(SRC)/MappedSPIMultidrop.v
-unit_uart_SRC       = $(SRC)/perip_uart.v $(SRC)/uart.v
-unit_multidrop_MOD  = lib/models/spiflash.v lib/spi_bus_mon.v fpga/fpga_models.v
-unit_quark_MOD      =
-unit_regfile_MOD    =
-unit_uart_MOD       =
-
-.PHONY: all unit integration functional e2e acceptance report clean wave list $(LEVELS)
+.PHONY: all unit unit-quark unit-regfile unit-multidrop unit-uart unit-ram integration integration-soc integration-isa functional e2e acceptance clean report wave native
 all: unit integration functional e2e acceptance report
-unit: unit_quark unit_regfile unit_multidrop unit_uart
-integration: integration_soc integration_isa
-
-define LEVEL_RULE
-$(1): sim_build/$(1).vvp
-	@VVP=$$(VVP) sh tools/run_level.sh $$< $$(RES)/$(1) $$(JOBS) $$(T)
-endef
-$(foreach l,$(LEVELS),$(eval $(call LEVEL_RULE,$(l))))
-
-# compilacion: un .vvp por nivel
-SOC_LEVELS = integration_soc integration_isa functional e2e acceptance
-define BUILD_SOC
-sim_build/$(1).vvp: $$($(1)_TB) $$(OBJS) $$(SIM_OBJS) $$(wildcard lib/*.vh)
-	@mkdir -p sim_build
-	$$(IVERILOG) $$(IVFLAGS) -s femto_TB -o $$@ $$($(1)_TB) $$(OBJS) $$(SIM_OBJS)
-endef
-$(foreach l,$(SOC_LEVELS),$(eval $(call BUILD_SOC,$(l))))
-define BUILD_UNIT
-sim_build/$(1).vvp: $$($(1)_TB) $$($(1)_SRC) $$($(1)_MOD) $$(wildcard lib/*.vh)
-	@mkdir -p sim_build
-	$$(IVERILOG) $$(IVFLAGS) -s femto_TB -o $$@ $$($(1)_TB) $$($(1)_SRC) $$($(1)_MOD)
-endef
-$(foreach l,unit_quark unit_regfile unit_multidrop unit_uart,$(eval $(call BUILD_UNIT,$(l))))
-
-report:
-	@sh tools/report.sh $(RES)
-
-wave:
-	$(GTKWAVE) $(F) test_femto.gtkw
-
-list:
-	@for l in $(LEVELS); do echo "== $$l"; $(VVP) sim_build/$$l.vvp +LIST 2>/dev/null | awk '/^[0-9]+ /'; done
-
-clean:
-	rm -rf sim_build results *.vcd *.fst
+unit: unit-quark unit-regfile unit-multidrop unit-uart unit-ram
+integration: integration-soc integration-isa
+unit-quark:      ; $(call RUN,unit_quark,femto_TB,test_unit_quark,$(SRC)/femtorv32_quark.v $(RF_SRC) $(CURDIR)/unit/tb_unit_quark.v,$(INC),unit/test_unit_quark.py)
+unit-regfile:    ; $(call RUN,unit_regfile,femto_regfile_sram,test_unit_regfile,$(RF_SRC) $(DUMP),-DTOP=femto_regfile_sram -s fst_dump,unit/test_unit_regfile.py)
+unit-multidrop:  ; $(call RUN,unit_multidrop,femto_TB,test_unit_multidrop,$(SRC)/MappedSPIMultidrop.v $(MODELS) $(CURDIR)/tb/femto_TB_multidrop.v,,unit/test_unit_multidrop.py)
+unit-uart:       ; $(call RUN,unit_uart,peripheral_uart,test_unit_uart,$(SRC)/perip_uart.v $(SRC)/uart.v $(DUMP),-DTOP=peripheral_uart -s fst_dump,unit/test_unit_uart.py)
+unit-ram:        ; $(call RUN,unit_ram,tb_ram,test_unit_ram,$(SRC)/femto_miniram.v $(SRC)/femto_stackram.v $(MACROS)/sky130_sram_miniram_32x32.v $(MACROS)/sky130_sram_stack_32x32.v $(CURDIR)/unit/tb_ram.v $(DUMP),-DTOP=tb_ram -s fst_dump,unit/test_unit_ram.py)
+integration-soc: ; $(call RUN,integration,femto_TB,test_integration,$(SOC_BASE) $(CURDIR)/integration/tb_integration.v,$(INC),integration/test_integration.py)
+integration-isa: ; $(call RUN,integration_isa,femto_TB,test_integration_isa,$(SOC_BASE) $(CURDIR)/integration/tb_integration_isa.v,$(INC),integration/test_integration_isa.py)
+functional:      ; $(call RUN,functional,femto_TB,test_functional,$(SOC_BASE) $(CURDIR)/functional/tb_functional.v,$(INC),functional/test_functional.py)
+e2e:             ; $(call RUN,e2e,femto_TB,test_e2e,$(SOC_BASE) $(CURDIR)/e2e/tb_e2e.v,$(INC),e2e/test_e2e.py)
+acceptance:      ; $(call RUN,acceptance,femto_TB,test_acceptance,$(SOC_BASE) $(CURDIR)/acceptance/tb_acceptance.v,$(INC),acceptance/test_acceptance.py)
+report:          ; python3 tools/report_cocotb.py $(RES)
+wave:            ; $(GTKWAVE) $(F) test_femto.gtkw
+native:          ; $(MAKE) -f Makefile.native $(filter-out native,$(MAKECMDGOALS))
+clean:           ; rm -rf sim_build __pycache__ */__pycache__ results
