@@ -20,10 +20,8 @@ module femto_miniram (
     wire [32:0] dout;
 
     sky130_sram_miniram_32x32 u_sram (
-`ifdef USE_POWER_PINS
-        .vccd1      (1'b1),
-        .vssd1      (1'b0),
-`endif
+        // vccd1/vssd1 sin conectar a proposito: los cablea la PDN (PDN_MACRO_CONNECTIONS en config.json).
+        // Atarlos a constantes en el RTL da PORTSHORT en el lint de TT (son inout en la macro).
         .clk0       (clk),
         .csb0       (csb),
         .web0       (~wr),

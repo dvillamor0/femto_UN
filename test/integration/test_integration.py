@@ -199,13 +199,13 @@ async def test_i02_instruction_stream_integrity(dut):
 
 @cocotb.test()
 async def test_i03_address_decoder_map(dut):
-    """Mapa: 0x0000_xxxx flash | 0x0001_xxxx SPI RAM | 0x0040_xxxx UART | otras -> flash (alias)."""
+    """Mapa: 0x0000_xxxx flash | 0x0001_xxxx SPI RAM | 0x0002_xxxx mini RAM | 0x0003_xxxx RAM de pila | 0x0040_xxxx UART | otras -> flash (alias)."""
     await build(dut, 4)
     mon = BusMonitor(dut); cocotb.start_soon(mon.run())
     await boot(dut)
     await run_to_halt(dut, 400000)
     acc = {e["addr"]: e["cs"] for e in data_accesses(mon)}
-    exp = {0x1000: 0b0000001, 0x10000: 0b1000000, 0x400010: 0b0100000, 0x20000: 0b0000001}
+    exp = {0x1000: 0b0000001, 0x10000: 0b1000000, 0x400010: 0b0100000, 0x20000: 0b0000010}
     assert acc.get(0x400010) == 0b0100000, "0x01400010 debería alias a la UART (mem_address es de 24 bits)"
     bad = {hex(a): f"{acc.get(a, 0):07b}!={c:07b}" for a, c in exp.items() if acc.get(a) != c}
     assert not bad, f"decodificación incorrecta: {bad}"

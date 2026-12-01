@@ -67,7 +67,7 @@
       "lef": ["dir::../open_ram/macros/sky130_sram_32x32_1rw1r.lef"],
       "instances": {
         "femto0.CPU.regfile.u_sram": {
-          "location": [15, 30],
+          "location": [15, 11],
           "orientation": "N"
         }
       },

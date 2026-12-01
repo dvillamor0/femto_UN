@@ -16,13 +16,14 @@ export PATH := $(HOME)/opt/iverilog-12/bin:$(PATH)
 export PYTHONPATH := $(CURDIR):$(CURDIR)/unit:$(CURDIR)/integration:$(CURDIR)/functional:$(CURDIR)/e2e:$(CURDIR)/acceptance:$(CURDIR)/tools
 MACROS   = $(abspath $(SRC)/../open_ram/macros)
 RF_SRC   = $(SRC)/femto_regfile_sram.v $(MACROS)/sky130_sram_32x32_1rw1r.v
-SOC_SRC  = $(SRC)/femto.v $(SRC)/femtorv32_quark.v $(RF_SRC) $(SRC)/perip_uart.v $(SRC)/uart.v $(SRC)/MappedSPIMultidrop.v
+MINI_SRC = $(SRC)/femto_miniram.v $(SRC)/femto_stackram.v $(MACROS)/sky130_sram_miniram_32x32.v $(MACROS)/sky130_sram_stack_32x32.v
+SOC_SRC  = $(SRC)/femto.v $(SRC)/femtorv32_quark.v $(RF_SRC) $(MINI_SRC) $(SRC)/perip_uart.v $(SRC)/uart.v $(SRC)/MappedSPIMultidrop.v
 # modelos Verilog del entorno (flash QSPI PicoSoC, SPI RAM, monitor UART PicoSoC, observador del bus)
 MODELS   = $(CURDIR)/tb/models/spiflash.v $(CURDIR)/tb/models/uart_mon.v $(CURDIR)/tb/spi_bus_mon.v $(CURDIR)/fpga/fpga_models.v
 SOC_BASE = $(SOC_SRC) $(MODELS)
 RES      = $(CURDIR)/results/$(PROFILE)
 DUMP     = $(CURDIR)/tb/fst_dump.v
-INC      = -I $(CURDIR)/tb -DBENCH_COCOTB
+INC      = -I $(CURDIR)/tb -DBENCH_COCOTB -DFEMTO_MINI_STACK
 
 # $(call RUN,nivel,toplevel,modulo_python,fuentes,args-extra)
 define RUN
@@ -41,7 +42,7 @@ unit-quark:      ; $(call RUN,unit_quark,femto_TB,test_unit_quark,$(SRC)/femtorv
 unit-regfile:    ; $(call RUN,unit_regfile,femto_regfile_sram,test_unit_regfile,$(RF_SRC) $(DUMP),-DTOP=femto_regfile_sram -s fst_dump,unit/test_unit_regfile.py)
 unit-multidrop:  ; $(call RUN,unit_multidrop,femto_TB,test_unit_multidrop,$(SRC)/MappedSPIMultidrop.v $(MODELS) $(CURDIR)/tb/femto_TB_multidrop.v,,unit/test_unit_multidrop.py)
 unit-uart:       ; $(call RUN,unit_uart,peripheral_uart,test_unit_uart,$(SRC)/perip_uart.v $(SRC)/uart.v $(DUMP),-DTOP=peripheral_uart -s fst_dump,unit/test_unit_uart.py)
-unit-ram:        ; $(call RUN,unit_ram,tb_ram,test_unit_ram,$(SRC)/femto_miniram.v $(SRC)/femto_stackram.v $(MACROS)/sky130_sram_miniram_32x32.v $(MACROS)/sky130_sram_stack_32x32.v $(CURDIR)/unit/tb_ram.v $(DUMP),-DTOP=tb_ram -s fst_dump,unit/test_unit_ram.py)
+unit-ram:        ; $(call RUN,unit_ram,tb_ram,test_unit_ram,$(MINI_SRC) $(CURDIR)/unit/tb_ram.v $(DUMP),-DTOP=tb_ram -s fst_dump,unit/test_unit_ram.py)
 integration-soc: ; $(call RUN,integration,femto_TB,test_integration,$(SOC_BASE) $(CURDIR)/integration/tb_integration.v,$(INC),integration/test_integration.py)
 integration-isa: ; $(call RUN,integration_isa,femto_TB,test_integration_isa,$(SOC_BASE) $(CURDIR)/integration/tb_integration_isa.v,$(INC),integration/test_integration_isa.py)
 functional:      ; $(call RUN,functional,femto_TB,test_functional,$(SOC_BASE) $(CURDIR)/functional/tb_functional.v,$(INC),functional/test_functional.py)
