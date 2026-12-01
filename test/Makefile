@@ -14,7 +14,7 @@ JOBS     ?= 1
 GTKWAVE  ?= gtkwave
 export PATH := $(HOME)/opt/iverilog-12/bin:$(PATH)
 export PYTHONPATH := $(CURDIR):$(CURDIR)/unit:$(CURDIR)/integration:$(CURDIR)/functional:$(CURDIR)/e2e:$(CURDIR)/acceptance:$(CURDIR)/tools
-MACROS   = $(abspath $(SRC)/../macros)
+MACROS   = $(abspath $(SRC)/../open_ram/macros)
 RF_SRC   = $(SRC)/femto_regfile_sram.v $(MACROS)/sky130_sram_32x32_1rw1r.v
 SOC_SRC  = $(SRC)/femto.v $(SRC)/femtorv32_quark.v $(RF_SRC) $(SRC)/perip_uart.v $(SRC)/uart.v $(SRC)/MappedSPIMultidrop.v
 # modelos Verilog del entorno (flash QSPI PicoSoC, SPI RAM, monitor UART PicoSoC, observador del bus)

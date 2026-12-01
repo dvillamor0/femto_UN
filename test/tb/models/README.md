@@ -1,8 +1,7 @@
 # Modelos de simulación: procedencia y licencias
 
-Las pruebas de `test/` usan **cocotb solo para estímulo, lectura de registros/señales y `assert`**; ya no hay modelos escritos en Python
-(el antiguo `test/lib` se eliminó). Todo lo que rodea al DUT (flash QSPI, SPI RAM, receptor UART, observador del bus SPI,
-ensamblador RV32I, ISS y firmware de prueba) es Verilog, con la procedencia que se indica aquí.
+Las pruebas de `test/` usan **cocotb solo para estímulo, lectura de registros/señales y `assert`**. Todo lo que rodea al DUT 
+(flash QSPI, SPI RAM, receptor UART, observador del bus SPI, ensamblador RV32I, ISS y firmware de prueba) es Verilog, con la procedencia que se indica aquí.
 Cada archivo conserva (o declara) su licencia en su propia cabecera.
 
 | Archivo | Qué es | Origen | Licencia | Cómo se usa |
@@ -22,11 +21,3 @@ Cada archivo conserva (o declara) su licencia en su propia cabecera.
 * El archivo `spiflash.v` de `picosoc` comparado con la copia que hay en el repositorio de referencia
   (<https://github.com/cicamargoba/VLSI/tree/main/femtoRV/cores/sim_spi_flash/spiflash.v>) **no es idéntico**: esa copia ya venía
   modificada (`powered_up=1`, puertos de salida comentados/reasignados, memoria de otro tamaño; ver `diff`). Por eso se partió **del original de PicoSoC** y no de esa copia.
-
-## Lo que NO se copió y por qué
-
-* `cicamargoba/VLSI` **no tiene un `LICENSE`/`COPYING` propio en la raíz** (solo hay licencias dentro de los subárboles de terceros `reference/ITA-CORES/...`, que son otros proyectos) y `cores/sim_spi_ram/spiram.v` no tiene cabecera de licencia,
-  así que no se puede afirmar que su copia esté permitida. Además es una RAM de 32 KiB con 15 bits de dirección (2 bytes de dirección),
-  incompatible con el protocolo de `MappedSPIMultidrop` (`0x03/0x02` + `0x00` + 16 bits de dirección). Del repositorio de VLSI solo se
-  tomó como **referencia** la estructura del flujo `iverilog → vvp → gtkwave` del `Makefile` y la jerarquía `femto_TB.uut`
-  (el `Makefile` y los testbenches de `test/` son código nuevo; no se copió texto de ese repositorio).
