@@ -10,19 +10,29 @@ SoC RISC-V (FemtoRV32 *Quark*, RV32I) para [Tiny Tapeout](https://tinytapeout.co
 |---|---|
 | `0x0000_0000` – `0x0000_FFFF` | Flash QSPI (código) |
 | `0x0001_0000` – `0x0001_FFFF` | RAM SPI (solo `lw`/`sw` alineados) |
+| `0x0002_0000` – `0x0002_007F` | Mini RAM de 128 B (solo con `FEMTO_MINI_STACK`: pruebas y FPGA; **no** está en el *tapeout*) |
+| `0x0003_0000` – `0x0003_007F` | RAM de pila de 128 B (ídem) |
 | `0x0040_0000` | UART (`+0x08` datos, `+0x10` estado/control, bit 2 = LED) |
+
+Fuera de esos 128 B, la mini RAM y la RAM de pila devuelven 0 en lectura.
 
 Pines y registros: [Introducción](https://dvillamor0.github.io/femto_UN/user/introduccion/).
 
 ## Inicio rápido
 
 ```bash
-# Pruebas (Icarus Verilog 12 + cocotb)
+# Pruebas (Icarus Verilog 12 + cocotb 2.0.0): 164 pruebas en 10 niveles
 pip install -r test/requirements.txt
-make -C test unit
+make -C test unit          # 72 pruebas unitarias, rápido
+make -C test acceptance    # lo que corre el CI (JOBS=4 para paralelizar, T=<regex> para filtrar)
+make -C test all           # todos los niveles y la tabla resumen
 
 # Firmware de ejemplo → test/firmware/hello.bin (grabar en la flash: offset 0 en el ASIC, 0x400000 en la FPGA)
-make -C test/firmware
+make -C test/firmware             # chip real: pila en la SPI RAM
+make -C test/firmware RAMS=4      # con mini RAM y RAM de pila (FPGA)
+
+# Macros SRAM de OpenRAM (podman + submódulo openram)
+make ram-setup && make ram        # ramreg, ramstack y miniram (o solo alguna: make ram miniram)
 ```
 
 Más detalle: [Herramientas](https://dvillamor0.github.io/femto_UN/tools/) · [Simulación y firmware](https://dvillamor0.github.io/femto_UN/user/simulacion/) · [Prueba en hardware](https://dvillamor0.github.io/femto_UN/user/hardware/)
@@ -111,7 +121,9 @@ El RTL de `src/` usa 115 200 baudios (217 ciclos por bit a 25 MHz). El `tt_um_fe
 | Ruta | Contenido |
 |---|---|
 | `src/` | RTL del diseño |
-| `test/` | Suite de verificación y firmware |
+| `src/` (RAMs) | `femto_regfile_sram.v` (banco de registros), `femto_miniram.v` y `femto_stackram.v` (opcionales, `FEMTO_MINI_STACK`) |
+| `open_ram/` | Configuraciones de OpenRAM y macros generadas (`.v`, `.lef`, `.gds`, `.lib`) en `open_ram/macros/` |
+| `test/` | Suite cocotb + banco Verilog (`test/tb/`), niveles `unit`, `integration`, `functional`, `e2e`, `acceptance`, y firmware de ejemplo |
 | `config/` | Envoltorio, pines, arranque de la flash y modelos de celdas para la FPGA Colorlight i9 |
 | `tools/` | `gen_sky130_cells.py`: modelos de celdas sky130 para sintetizar la netlist en la FPGA |
 | `info.yaml` | Metadatos de Tiny Tapeout |
@@ -120,7 +132,9 @@ Diseño: [Bus SPI multidrop](https://dvillamor0.github.io/femto_UN/development/s
 
 ## Estado
 
-En la FPGA el firmware vive en la flash en `0x400000` (ver sección anterior). La RAM no admite accesos de byte ni media palabra. Detalles en [Limitaciones conocidas](https://dvillamor0.github.io/femto_UN/development/limitaciones/) y [Verificación](https://dvillamor0.github.io/femto_UN/development/verificacion/).
+En la FPGA el firmware vive en la flash en `0x400000` (ver sección anterior). La RAM SPI no admite accesos de byte ni media palabra. El banco de registros es una macro OpenRAM `sky130_sram_32x32_1rw1r` (en el *tapeout*); la mini RAM y la RAM de pila solo existen en pruebas y FPGA.
+
+**Suite de pruebas:** en la última ejecución completa pasaron 157 de 164. Los 7 fallos conocidos son el defecto DEF-S3 (6 pruebas) y `REQ-05a`, que mide la UART con un reloj de 24 MHz. Detalles en [Limitaciones conocidas](https://dvillamor0.github.io/femto_UN/development/limitaciones/) y [Verificación](https://dvillamor0.github.io/femto_UN/development/verificacion/).
 
 ## Licencia y créditos
 
