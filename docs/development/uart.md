@@ -90,13 +90,8 @@ Otra máquina de cuatro estados:
 
 ## Qué asumen las pruebas {#pruebas}
 
-El banco de pruebas (`test/lib/soc.py` y `spimodels.py`) y varias pruebas funcionales y de extremo a extremo siguen usando **208 ciclos por bit**, un valor de la UART anterior; el RTL actual usa 217. No coinciden, aunque la diferencia es pequeña:
-
-- **Monitor de transmisión.** Detecta el flanco de bajada, espera 1,5 bits (312 ciclos) y muestrea cada 208. Contra bits de 217 ciclos, las ocho muestras de datos y la de parada caen dentro de su bit; la más ajustada es la de parada (23 ciclos del borde).
-- **Envío por RXD.** Los emisores de las pruebas usan 208 ciclos por bit contra un receptor de 217: el bit 7 se muestrea con unos 28 ciclos de margen y la muestra de parada con unos 19.
-
-Es un cálculo sobre las fórmulas, no un resultado: los resultados guardados en `test/results/` son anteriores a la refactorización, de modo que hay que repetir la suite para saber cómo queda. Lo que sí es seguro es que `test_unit_uart.py` y otras pruebas conservan el supuesto de 208 ciclos por bit de la UART anterior y que `UART_CYCLES_PER_BIT` debería pasar a 217. Véase [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}#l10).
+Todo el banco de pruebas usa **217 ciclos por bit**, igual que el RTL: `UART_CPB = 217` en las pruebas cocotb (`test_functional.py`, `test_integration*.py`), `CPB` calculado en las unitarias de la UART y `uart_mon` del banco Verilog con `ser_half_period(108)`. El valor sale de `(25e6 + 115200/2) // 115200`.
 
 <div class="callout aviso" markdown="1">
-La prueba de aceptación `REQ-05a` mide la velocidad suponiendo un reloj de **24 MHz**. Con el divisor actual (217 ciclos) eso equivale a 110 599 baudios, un −3,99 %, fuera del ±3 % que pide el requisito: por cálculo, esa prueba no debería pasar mientras el reloj de referencia sea 24 MHz y `freq_hz` siga en 25 MHz. La prueba `REQ-06c` (27 MHz) se eliminó en el mismo cambio.
+La prueba de aceptación `REQ-05a` mide la velocidad suponiendo un reloj de **24 MHz**. Con el divisor actual (217 ciclos) eso equivale a 110 599 baudios, un −3,99 %, fuera del ±3 % que pide el requisito. **Es el único fallo de la suite que no se debe al defecto DEF-S3**: en la última ejecución completa falló, como se esperaba por este cálculo. Véase [Verificación]({{ '/development/verificacion/' | relative_url }}) y [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}#l10).
 </div>

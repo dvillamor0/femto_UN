@@ -9,83 +9,72 @@ lead: "Cómo ejecutar la suite de verificación, cómo está construida una prue
 Desde la raíz del repositorio:
 
 ```bash
-sudo apt-get install iverilog
+sudo apt-get install iverilog          # Icarus Verilog 12 o superior
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r test/requirements.txt
-make version          # confirma iverilog y vvp
+pip install -r test/requirements.txt   # cocotb 2.0.0 y pytest
+make version                           # confirma iverilog y vvp
 ```
 
-El `Makefile` de la raíz delega en `test/`, así que `make acceptance` y `make -C test acceptance` son equivalentes.
+GTKWave es opcional (solo para ver formas de onda). El `Makefile` de la raíz delega en `test/`, de modo que `make acceptance` y `make -C test acceptance` son equivalentes.
 
 ## Ejecutar las pruebas {#ejecutar}
 
 ```bash
 cd test
-make acceptance        # lo predeterminado, y lo único que corre el CI
-make unit              # unit-quark, unit-regfile, unit-multidrop y unit-uart
-make integration       # 13 pruebas del SoC completo
-make integration-isa   # una prueba por instrucción RV32I (40)
-make functional        # 15 programas RV32I sobre el SoC
+make acceptance        # lo predeterminado, y lo que corre el CI (10 pruebas)
+make unit              # unit-quark, unit-regfile, unit-multidrop, unit-uart y unit-ram (72)
+make integration       # integration-soc (13) e integration-isa (46)
+make functional        # 17 programas RV32I sobre el SoC
 make e2e               # 6 pruebas con firmware real
-make all               # todo, seguido de la tabla resumen
-make report            # resumen por nivel desde results/<perfil>/*.xml
+make all               # todos los niveles y, al final, la tabla resumen
+make report            # tabla resumen desde results/<perfil>/
 make clean             # borra sim_build, __pycache__ y results
 ```
 
-Cada objetivo escribe `results/standard/<nivel>.xml`. Ejecútalos **uno tras otro, no en paralelo**: comparten `sim_build/` y `results/`.
+Son **164 pruebas en 10 niveles**. Cada prueba corre en su propia simulación y deja un `.xml`, un `.log` y un `.fst` en `results/standard/<nivel>/`. Opciones útiles:
+
+| Opción | Efecto |
+|---|---|
+| `T=<regex>` | Ejecuta solo las pruebas cuyo nombre case con la expresión: `make acceptance T=req05` |
+| `JOBS=N` | Paraleliza las pruebas de un nivel: `make acceptance JOBS=4` |
+| `make wave F=<archivo>.fst` | Abre GTKWave con la configuración `test_femto.gtkw` |
+
+El número `NN_` que lleva cada archivo de resultados es el orden de la prueba dentro del `.py`; no es el número de programa del banco Verilog.
 
 <div class="callout aviso" markdown="1">
-`make` termina con éxito aunque fallen pruebas, porque la macro `RUN` usa `|| true`. Comprueba el resultado con
-`grep "<failure" results/standard/acceptance.xml` o con `make report`.
+`make` no se detiene en el primer nivel que falla solo si usas `make -k`; sin esa opción, el primer nivel con fallos interrumpe los siguientes. En la última ejecución completa pasaron **157 de 164** pruebas; los siete fallos conocidos están en [Verificación]({{ '/development/verificacion/' | relative_url }}).
 </div>
-
-### Cuánto tarda
-
-Las pruebas del SoC completo simulan millones de ciclos porque cada instrucción necesita más de cien ciclos de reloj para llegar desde la flash.
-Órdenes de magnitud observados en una ejecución anterior, en un contenedor de pruebas:
-
-| Objetivo | Tiempo aproximado |
-|---|---|
-| `unit`, `functional`, `integration-isa` | de unos segundos a decenas de segundos |
-| `e2e` | cerca de 8 minutos (`test_e06_isa_selftest` por sí sola, unos 5) |
-| `acceptance` | más de 10 minutos |
 
 ## Cómo está construida una prueba {#anatomia}
 
-Las pruebas de nivel SoC no usan un `.v` de banco de pruebas: **cocotb** maneja los pines de `tt_um_femto` directamente y hace de placa.
-La biblioteca de `test/lib/` aporta las piezas (referencia completa en [Librería test/lib]({{ '/development/test-lib/' | relative_url }}); para escribir una prueba nueva, [Cómo crear tests]({{ '/development/crear-tests/' | relative_url }})):
+Cada nivel tiene un banco Verilog (`tb_*.v`) y un módulo cocotb (`test_*.py`). El reparto de trabajo es este:
 
-| Archivo | Contenido |
-|---|---|
-| `rvlib.py` | Ensamblador RV32I en Python (`R`, `I`, `L`, `S`, `B`, `JAL`, …), clase `Prog` y un simulador de referencia (ISS) |
-| `spimodels.py` | Modelos de flash QSPI (`QspiFlashTarget`) y de RAM SPI (`SpiTarget`), monitor de UART |
-| `soc.py` | Banco del SoC: reloj, *reset*, pines, `boot()` y utilidades de UART |
-| `fw.py` | Prólogos y rutinas de firmware reutilizables, entre ellas el autotest de ISA |
+- **cocotb** maneja el reloj, el *reset*, `RXD` y las interrupciones, lee registros y señales internas, y hace todos los `assert`.
+- **El banco Verilog** (`test/tb/`) contiene los modelos de flash QSPI y de RAM SPI, el monitor de UART, el observador del bus y un ensamblador RV32I escrito en Verilog (`rvasm.vh`) con un simulador de referencia (`rviss.vh`).
 
-Una prueba extremo a extremo completa cabe en unas pocas líneas:
+El protocolo entre ambos es sencillo: cocotb escribe el número de prueba `tc` (y `sub`) y pulsa `build`; el banco construye el programa en la memoria del modelo de flash y publica la dirección de parada, los valores esperados de registros y de RAM y una tabla de información. Después cocotb suelta el *reset* y comprueba.
+La referencia completa está en [Banco de pruebas test/tb]({{ '/development/test-lib/' | relative_url }}) y la receta para añadir una prueba, en [Cómo crear tests]({{ '/development/crear-tests/' | relative_url }}).
 
-```python
-@cocotb.test()
-async def test_e01_hello_world(dut):
-    p = new_prog(); prologue(p); uart_puts(p, "Hello, RISC-V!\n"); uart_wait_idle(p); halt_loop(p)
-    soc = await boot(dut, p)                       # carga el programa en el modelo de flash y hace reset
-    used = await soc.run_until_uart("Hello, RISC-V!\n", 400000)
-    assert used is not None, f"salida UART incompleta: {soc.uart.text()!r}"
+Una prueba de extremo a extremo completa es así de corta (en el banco, el caso `7` construye el programa; en Python, la prueba lo ejecuta):
+
+```verilog
+7: begin fw_prologue(1); fw_puts("Hola UN\n"); fw_wait_idle; end_prog; end
 ```
 
-El programa se ensambla en Python, se coloca en el modelo de flash y el monitor de UART decodifica lo que sale por `uo[7]`. Las pruebas pueden iniciar los registros y el contador de ciclos
-con valores aleatorios para imitar el silicio real (es lo que comprueba el requisito REQ-07).
+El simulador de referencia trata las instrucciones SYSTEM como no-ops y no modela CSR ni interrupciones. `ECALL` y `EBREAK` se ejecutan como `MRET`, igual que en el RTL.
 
-<div class="callout analisis" markdown="1">
-El monitor de UART de `test/lib/soc.py` asume **208 ciclos por bit** (`UART_CYCLES_PER_BIT = 208`), valor de la UART anterior; la UART actual de `uart.v` usa **217**. Por cálculo, el monitor aún muestrea dentro de cada bit (margen mínimo de unos 23 ciclos), pero conviene actualizar la constante. Detalle en [UART]({{ '/development/uart/' | relative_url }}#pruebas).
+<div class="callout nota" markdown="1">
+La UART del diseño usa **217 ciclos por bit** a 25 MHz, y todo el banco de pruebas (monitor `uart_mon` y emisores cocotb) usa ese mismo valor. Detalle en [UART]({{ '/development/uart/' | relative_url }}#pruebas).
 </div>
 
 ## Compilar firmware en C {#firmware}
 
 ```bash
 cd test/firmware
-make            # hello.elf → hello.bin (imagen de flash para la dirección 0)
+make            # hello.elf → hello.bin (imagen de flash para la dirección 0; chip real, pila en la SPI RAM)
+make RAMS=4     # variante con mini RAM y RAM de pila (FPGA y pruebas con FEMTO_MINI_STACK)
 make dis        # desensamblado con objdump
+make map        # tamaño por región y símbolos
 make clean
 ```
 
@@ -93,8 +82,9 @@ Los archivos clave:
 
 | Archivo | Papel |
 |---|---|
-| `crt0.S` | Arranque: un `nop` en la dirección 0, pone a cero `x1` y `x3`–`x31`, fija `sp = 0x1FFF0` (final de la RAM) y llama a `main` |
-| `link.ld` | `.text` y `.rodata` en una flash de 64 KiB desde `0x0`; **descarta** `.data`, `.bss`, `.sdata` y `.sbss` |
+| `crt0_spiram.S` | Arranque del chip (`RAMS=1`, por defecto): un `nop` sacrificial en la dirección 0, pone a cero `x1` y `x3`–`x31`, fija `sp = 0x1FFF0` en la SPI RAM y llama a `main` |
+| `crt0.S` | Arranque de la variante `RAMS=4` (con mini RAM y RAM de pila) |
+| `link_spiram.ld` / `link.ld` | `.text` y `.rodata` en una flash de 64 KiB desde `0x0`; **descartan** `.data`, `.bss`, `.sdata` y `.sbss` |
 | `hello.c` | Ejemplo: texto por UART, Fibonacci, tabla en RAM, primos y LED |
 | `Makefile` | `-march=rv32i -mabi=ilp32 -O2 -ffreestanding -nostdlib`, enlazado con `-lgcc` |
 
@@ -142,8 +132,9 @@ Es la salida documentada en el informe de verificación; el LED queda encendido 
 ## Interpretar los resultados {#resultados}
 
 ```bash
-grep -c "<failure" results/standard/*.xml      # fallos por archivo
-cat results/standard/summary.json | head       # una entrada por prueba, con estado y tiempo
+make report                                     # tabla por nivel
+grep -l "<failure" results/standard/*/*.xml     # archivos de pruebas fallidas
+cat results/standard/summary.txt               # resumen escrito por make report
 ```
 
 En la página de [Verificación]({{ '/development/verificacion/' | relative_url }}) están las cifras medidas, los requisitos de aceptación y los problemas conocidos

@@ -86,7 +86,7 @@ Los flujos de `.github/workflows/` se ejecutan en cada *push*:
 
 | Flujo | Qué hace |
 |---|---|
-| `test` | Instala Icarus y las dependencias, ejecuta `make acceptance` y falla si el XML contiene `<failure` |
+| `test` | Instala Icarus y las dependencias, ejecuta `make acceptance JOBS=2` y publica la tabla de resultados en el resumen del *job* |
 | `gds` | Genera el GDS con Tiny Tapeout, ejecuta *precheck*, la prueba a nivel de compuertas y el visor |
 | `docs` | Construye el *datasheet* de Tiny Tapeout a partir de `docs/info.md` |
 | `fpga` | *Bitstream* para ICE40UP5K; desactivado por defecto (`branches: none`) |

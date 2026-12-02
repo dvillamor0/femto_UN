@@ -1,27 +1,33 @@
 ---
 title: "Verificación"
 permalink: /development/verificacion/
-lead: "Cinco niveles de pruebas con cocotb e Icarus Verilog, los requisitos de aceptación, lo que se ha medido y cómo leer esas cifras. Para escribir pruebas nuevas, ve a Cómo crear tests."
+lead: "Diez niveles de pruebas con cocotb sobre un banco Verilog en Icarus, los requisitos de aceptación, lo que se ha medido y cómo leer esas cifras. Para escribir pruebas nuevas, ve a Cómo crear tests."
 ---
 
 ## Estrategia {#estrategia}
 
-La suite verifica el RTL de `src/` **sin modificarlo**. Se organiza de lo pequeño a lo grande: primero cada módulo aislado, luego el SoC completo y por último el chip visto solo desde sus pines.
+La suite verifica el RTL de `src/` **sin modificarlo**. Se organiza de lo pequeño a lo grande: primero cada módulo aislado, luego el SoC completo y por último el chip visto solo desde sus pines. cocotb arranca la CPU y hace los `assert`; el banco Verilog (`test/tb/`) aporta el SoC, los modelos de flash, SPI RAM y UART, el ensamblador y el simulador de referencia ([detalle]({{ '/development/test-lib/' | relative_url }})).
+
+<figure class="figure">
+<img src="{{ '/assets/img/test-niveles.svg' | relative_url }}" alt="Tabla de los diez niveles de la suite, con su número de pruebas, banco Verilog, módulo bajo prueba y oráculo.">
+<figcaption>Figura 1. Los niveles de la suite: 164 pruebas.</figcaption>
+</figure>
 
 | Nivel | Qué verifica | Carpeta | Pruebas |
 |---|---|---|---|
-| Unit | El Quark contra un simulador de referencia en Python; el banco de registros SRAM; el controlador multidrop con modelos de flash y RAM; la UART | `test/unit/` | 20 + 6 + 20 + 9 |
-| Integración | SoC completo: decodificador, protocolo *busy*, UART, y una prueba por cada instrucción RV32I | `test/integration/` | 13 + 40 (ISA) |
-| Funcional | Programas RV32I que se ejecutan sobre el SoC (ALU, saltos, pila en RAM, UART, LED) | `test/functional/` | 15 |
+| Unit | El Quark contra un simulador de referencia en Verilog (ISA, latencias, CSR, interrupciones, programas aleatorios); el banco de registros SRAM; el controlador multidrop; la UART; la mini RAM y la RAM de pila | `test/unit/` | 29 + 6 + 22 + 11 + 4 |
+| Integración | SoC completo: decodificador, protocolo *busy*, UART, y una prueba por cada instrucción RV32I | `test/integration/` | 13 + 46 (ISA) |
+| Funcional | Programas RV32I que se ejecutan sobre el SoC (ALU, saltos, pila en RAM, UART, LED, RAMs internas) | `test/functional/` | 17 |
 | Extremo a extremo | Firmware real: hola mundo, Fibonacci, eco, LED, reinicio, autotest de ISA | `test/e2e/` | 6 |
 | Aceptación | Los requisitos REQ-01 a REQ-08 con criterios cuantitativos | `test/acceptance/` | 10 |
 
 Qué hace cada archivo, con detalle:
 
-- `unit/test_unit_quark.py`: ISA completa contra el ISS de `lib/rvlib.py`, latencias (ALU = 4, carga o almacenamiento = 5, desplazamiento = *s* + 5 ciclos, contando el ciclo extra de lectura de la SRAM) y programas aleatorios con y sin estados de espera.
-- `unit/test_unit_regfile.py`: el banco de registros sobre la macro SRAM: escritura y lectura, direcciones de los dos grupos de 16 registros, independencia entre registros y protocolo de latencia (direcciones en el ciclo N, datos capturados al cierre del N+1).
+- `unit/test_unit_quark.py`: ISA completa contra el ISS de `tb/rviss.vh`, latencias, CSR (`mtvec`, `mstatus`, `mepc`, `mcause`), interrupciones (con `MRET`, `ECALL` y `EBREAK`, enmascaradas, pendientes y sin anidamiento) y programas aleatorios con y sin estados de espera.
+- `unit/test_unit_regfile.py`: el banco de registros sobre la macro SRAM: escritura y lectura, direcciones de los dos grupos de 16 registros, independencia entre registros y protocolo de latencia.
 - `unit/test_unit_multidrop.py`: protocolos QSPI `0xEB` y SPI `0x03`/`0x02`, tiempos de SCK, fases del bus, prioridades, *reset* en mitad de una transacción y tráfico aleatorio.
 - `unit/test_unit_uart.py`: trama 8N1, velocidad, `tx_busy`, recepción, error de trama, tramas seguidas, mapa de registros y LED.
+- `unit/test_unit_ram.py`: la mini RAM y la RAM de pila (`femto_miniram`, `femto_stackram`).
 - `integration/test_integration.py`: primera lectura, mapa de direcciones, palabras de 31 y 32 bits en la RAM, subpalabras, *handshake* de `busy`, UART y alias de direcciones sin mapear.
 - `integration/test_integration_isa.py`: una prueba por instrucción; compara la traza del PC y los registros con el ISS.
 
@@ -40,39 +46,36 @@ Qué hace cada archivo, con detalle:
 
 ## Resultados medidos {#resultados}
 
-Estas cifras salen de los XML de `test/results/standard/` (Icarus 12, cocotb 2.0.0, perfil `standard`) tal como están en la rama `dvillamor`. **No todos son de la misma ejecución:** el último *commit* (banco de registros en SRAM e interrupciones) solo regeneró los de nivel unitario; el resto son de ejecuciones anteriores al cambio del RTL.
+Cifras de una ejecución completa de `make all -k` sobre el último *commit* de la rama `dvillamor` (Icarus 12.0, cocotb 2.0.0, perfil `standard`): **164 pruebas, 157 pasan y 7 fallan**.
 
-| Nivel | Pasan | Fallan | Ejecución |
-|---|---|---|---|
-| Unit Quark | 19 / 20 | `rdcycle_and_system` | actual |
-| Unit regfile | 6 / 6 | — | actual |
-| Unit Multidrop | 20 / 20 | — | actual |
-| Unit UART | 5 / 9 | `tx_frame_format`, `tx_baud_rate_vs_spec`, `rx_at_own_timebase`, `rx_from_ideal_115200_sender` | actual |
-| Integración ISA | 36 / 40 | `sb`, `sh`, `ecall`, `ebreak` | anterior |
-| Funcional | 13 / 15 | `f10` (subpalabras en RAM), `f11` (transmisión UART) | anterior |
-| Extremo a extremo | 1 / 6 | `e01`, `e02`, `e03`, `e05`, `e06`; solo pasa `e04` (LED) | anterior |
-| Aceptación | 0 / 11 | las once (hoy el archivo tiene 10 pruebas; se eliminó `req06c`) | anterior |
-
-La integración básica (`test_integration.py`, 13 pruebas) no tiene XML propio, porque `integration-isa` lo sobrescribe (ver más abajo).
-
-<div class="callout aviso" markdown="1">
-**Estas cifras no son una garantía.** Los niveles marcados como «anterior» se ejecutaron con el banco de registros de flip-flops y sin interrupciones: hay que repetirlos con `make all` para saber cómo quedan con el RTL actual. Esta documentación no ha repetido las simulaciones.
-</div>
+| Nivel | Pasan | Fallan |
+|---|---|---|
+| Unit Quark | 29 / 29 | — |
+| Unit regfile | 6 / 6 | — |
+| Unit Multidrop | 22 / 22 | — |
+| Unit UART | 11 / 11 | — |
+| Unit RAM | 4 / 4 | — |
+| Integración | 12 / 13 | `i06` (acceso de byte y media palabra a la RAM) |
+| Integración ISA | 44 / 46 | `isa_sb`, `isa_sh` |
+| Funcional | 16 / 17 | `f10` (subpalabras en RAM) |
+| Extremo a extremo | 5 / 6 | `e06` (autotest de ISA) |
+| Aceptación | 8 / 10 | `req02` (autotest de ISA) y `req05a` (UART a 24 MHz) |
 
 ### Cómo leer los fallos {#lectura}
 
-Los fallos se agrupan en tres causas, todas explicadas en este sitio:
+Los siete fallos tienen solo dos causas, y ninguna es un defecto de las pruebas:
 
 <div class="callout analisis" markdown="1">
-**1. UART (resultados anteriores a su refactorización).** Los XML guardados se generaron con la UART anterior (192 ciclos por bit) y las pruebas esperaban 208; eso explicaba los fallos de `unit_uart` de transmisión, `i08`, `f11` y los de extremo a extremo que usan la consola. La UART actual usa 217 ciclos por bit: hay que repetir esos niveles para saber cómo quedan. Véase [UART]({{ '/development/uart/' | relative_url }}#pruebas).
+**1. Subpalabras en la RAM (DEF-S3).** La SPI RAM ignora la máscara de bytes: un `sb` o un `sh` reescribe la palabra entera con datos erróneos. Explica `i06`, `f10`, `isa_sb`, `isa_sh`, `e06` y `req02`. En el autotest de ISA, `e06` y `req02` informan `ISA PPPPPPPPFF`: fallan los grupos SB/SH y LB/LH/LBU/LHU. Véase [Bus SPI multidrop]({{ '/development/spi-multidrop/' | relative_url }}).
 
-**2. Subpalabras en la RAM.** El controlador no aplica la máscara de bytes y envía direcciones no alineadas. Explica `i06`, `f10`, `sb` y `sh`.
-Véase [Bus SPI multidrop]({{ '/development/spi-multidrop/' | relative_url }}).
-
-**3. `ecall` y `ebreak`.** Las pruebas esperan que sean instrucciones nulas, pero con las interrupciones el Quark decodifica `MRET` como cualquier `SYSTEM` con `funct3 = 0`: `ecall` y `ebreak` saltan a `mepc`, que tras el *reset* vale 0. Por eso `test_rdcycle_and_system` no llega a su halt (agota el tiempo) y las pruebas ISA `ecall` y `ebreak` fallan. No es un defecto de la prueba sino una consecuencia del diseño actual (véase [CPU]({{ '/development/cpu/' | relative_url }}#interrupciones)).
+**2. UART a 24 MHz.** El divisor de la UART se calcula para `clk_freq = 25000000` (217 ciclos por bit). Si la placa corre a 24 MHz, el bit dura los mismos 217 ciclos y la velocidad sale a 110 599 baudios (−3,99 %), fuera de ±3 %: es el criterio de `req05a`. Con 25 MHz (`req05b`) sale a 115 207 baudios y pasa. Véase [UART]({{ '/development/uart/' | relative_url }}#pruebas).
 </div>
 
-La **aceptación** es lo único que corre el CI. Con los resultados guardados el flujo `test` fallaría, pero esos resultados son anteriores a la UART nueva y no se ha repetido la ejecución; además, por cálculo, `REQ-05a` (reloj de 24 MHz) quedaría en −3,99 %, fuera de ±3 % (véase [UART]({{ '/development/uart/' | relative_url }}#pruebas)).
+Los fallos que figuraban en versiones anteriores de esta página (`ecall` y `ebreak`, transmisión UART a 208 ciclos, `e01`–`e05` y el resto de aceptación) **ya pasan** en esta ejecución: las pruebas esperan ahora 217 ciclos por bit, y `ECALL`/`EBREAK` se tratan como `MRET`.
+
+La **aceptación** es lo único que corre el CI (`make acceptance JOBS=2`); hoy fallaría por `req02` y `req05a`.
+
+Tiempo simulado por nivel, para dimensionar la suite: `e2e` 19 ms, `acceptance` 16 ms, `unit_quark` 5,5 ms, `functional` 3,9 ms, `integration_isa` 3,9 ms, `integration` 1,6 ms, `unit_uart` 1,2 ms y `unit_multidrop` 1,1 ms.
 
 ## El informe de verificación en PDF {#informe}
 
@@ -82,8 +85,7 @@ Sigue siendo útil para entender los defectos del silicio anterior y las reglas 
 
 ## Problemas conocidos de la infraestructura de pruebas {#infraestructura}
 
-- `integration` e `integration-isa` escriben ambos en `results/<perfil>/integration.xml`; el segundo sobrescribe al primero.
-- `make flashdbg` usa `MappedSPIFlash.v`, que ya no está en `src/`, y `tools/collect_flash.py` importa `test_unit_spiflash`, que ya no existe.
-- `tools/defects.py` conserva entradas de `MappedSPIRAM` y `MappedSPIFlash` y los defectos del silicio anterior (`DEF-F*`, `DEF-S*`), que no aplican al controlador multidrop.
-- `make hw` y `make hwdbg` (co-simulación con el emulador RTL de `test/hw/`) no aplican al diseño actual: asumen pines de flash y RAM separados.
-- `test/results/` contiene resultados de otra ejecución, y los directorios `__pycache__` están versionados.
+- `make native` apunta a `Makefile.native`, que no existe en el repositorio.
+- `test/hw/` (`silicon_spi_mem.v`, `tb_soc_emu.v`) y `tools/defects.py` ya no los usa ningún objetivo del `Makefile`; `defects.py` conserva los defectos del silicio anterior (`DEF-F*`, `DEF-S*`).
+- `make report` se alimenta de los directorios que haya en `results/<perfil>/`. Un directorio de una ejecución antigua (por ejemplo `integration_soc/`, anterior al nombre actual `integration/`) aparece como un nivel con 0 pruebas; `make clean` lo elimina.
+- `test/results/` está versionado, y los resultados guardados pueden no corresponder al último RTL: repite `make all` antes de citarlos.

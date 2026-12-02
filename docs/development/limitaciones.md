@@ -25,8 +25,8 @@ Cada entrada indica de dónde sale la afirmación:
 | L7 | SoC | Las direcciones sin mapear hacen alias a la flash; escribir en la flash no hace nada | Diseño | Info |
 | L8 | Memorias | Requieren flash con QE activo y RAM con dirección de 3 bytes | Diseño | Media |
 | L9 | FPGA | Lazo combinacional: `nextpnr` necesita `--ignore-loops` | RTL | Media |
-| L10 | Pruebas | La biblioteca de pruebas aún asume 208 ciclos por bit (la UART nueva usa 217) y los resultados guardados son anteriores | Medido | Media |
-| L11 | ASIC | Faltan el LEF, el GDS y el `.lib` de la macro SRAM; el flujo de GDS no puede completarse | Medido | Alta |
+| L10 | Pruebas | 7 de 164 pruebas fallan: seis por el defecto DEF-S3 del RTL y `REQ-05a` por usar un reloj de 24 MHz | Medido | Media |
+| L11 | ASIC | El `.v` del banco de registros sigue siendo un modelo escrito a mano y el `README` de `open_ram/macros/` está desactualizado | Medido | Baja |
 
 ## L1 · Velocidad de la UART (resuelta) {#l1}
 
@@ -76,21 +76,21 @@ Entre `MappedSPIMultidrop` y la CPU (`writeBack`, `aluWr`) existe un lazo combin
 
 ## L10 · Estado de la suite de pruebas {#l10}
 
-Dos cosas siguen sin resolver en el lado de las pruebas:
+La última ejecución completa (`make -k acceptance`) dio **157 de 164 pruebas superadas**. Los siete fallos:
 
-- `UART_CYCLES_PER_BIT = 208` en `test/lib/soc.py` (y 208 literal en pruebas funcionales, de extremo a extremo y en `spimodels.py`), frente a los 217 de la UART actual. Por el cálculo de [UART]({{ '/development/uart/' | relative_url }}#pruebas), la diferencia cabe dentro del margen de muestreo; aun así conviene alinearlos.
-- `REQ-05a` mide la velocidad con un reloj de referencia de 24 MHz; con el divisor de 25 MHz da −3,99 % y quedaría fuera de ±3 %. `REQ-06c` (27 MHz) se eliminó.
+- **DEF-S3** (seis pruebas: `i06`, `isa_sb`, `isa_sh`, `f10`, `e06` y `req02`): defecto del RTL, relacionado con los accesos de byte y media palabra a la RAM (L3).
+- **`REQ-05a`**: mide la velocidad con un reloj de referencia de 24 MHz; con el divisor de 25 MHz da −3,99 % y queda fuera de ±3 %. Véase [UART]({{ '/development/uart/' | relative_url }}#pruebas).
 
-Además, `test/results/` y el informe en PDF son anteriores a los cambios recientes del RTL (UART, banco SRAM e interrupciones); véase [Verificación]({{ '/development/verificacion/' | relative_url }}). La suite de aceptación (lo único que corre el CI) tarda más de diez minutos.
+La constante de 208 ciclos por bit ya no existe: las pruebas usan 217. Desglose por nivel en [Verificación]({{ '/development/verificacion/' | relative_url }}).
 
-## L11 · Macro SRAM sin generar {#l11}
+## L11 · Macros SRAM: restos por limpiar {#l11}
 
-`src/config.json` y `info.yaml` ya apuntan a la macro `sky130_sram_32x32_1rw1r`, pero `macros/` solo contiene un modelo funcional escrito a mano. Faltan los archivos `.lef`, `.gds` y `_TT_1p8V_25C.lib`, que se generan con OpenRAM (`open_ram/sram_32x32_1rw1r_config.py`). Mientras no estén, la simulación funciona pero el endurecimiento no. Detalles en [Flujo ASIC]({{ '/development/asic/' | relative_url }}#macro).
+Las tres macros OpenRAM tienen ya `.v`, `.lef`, `.gds` y `.lib` en `open_ram/macros/`. Quedan dos detalles: el `.v` de `sky130_sram_32x32_1rw1r` es todavía el modelo funcional de sustitución escrito a mano, y `open_ram/macros/README.md` sigue diciendo que faltan el LEF, el GDS y el `.lib`. Detalles en [Flujo ASIC]({{ '/development/asic/' | relative_url }}#macro).
 
 ## Qué falta por hacer {#pendiente}
 
-1. Generar la macro SRAM con OpenRAM y colocar el LEF, el GDS y el `.lib` en `macros/` (L11).
-2. Alinear la biblioteca de pruebas con la UART nueva (217 ciclos por bit) y decidir qué hacer con `REQ-05a` (L10).
+1. Sustituir el `.v` a mano del banco de registros por el que genera OpenRAM y actualizar el `README` de `macros/` (L11).
+2. Corregir DEF-S3 y decidir qué hacer con `REQ-05a` (L10).
 3. Añadir máscara de bytes y alineación en el controlador de RAM, o documentar de forma definitiva que solo se admiten palabras completas (L3).
-4. Repetir la verificación completa y actualizar `test/results/` y el informe en PDF para el diseño multidrop.
+4. Mantener actualizados `test/results/` y el informe de la suite tras cada cambio del RTL.
 5. Validar en hardware, con la FPGA y con el silicio, la salida esperada de `hello.c`.

@@ -39,7 +39,7 @@ de programa ni de datos: todo pasa por un único controlador SPI que atiende dos
 <a class="card" href="{{ '/user/hardware/' | relative_url }}"><small>Primeros pasos</small><strong>Prueba en hardware</strong><span>Conexiones, preparación de la flash y lectura por el puerto serie.</span></a>
 <a class="card" href="{{ '/development/spi-multidrop/' | relative_url }}"><small>Diseño</small><strong>Bus SPI multidrop</strong><span>El controlador único de flash y RAM, fase por fase.</span></a>
 <a class="card" href="{{ '/development/verificacion/' | relative_url }}"><small>Calidad</small><strong>Verificación</strong><span>Niveles de prueba, requisitos de aceptación y resultados medidos.</span></a>
-<a class="card" href="{{ '/development/test-lib/' | relative_url }}"><small>Calidad</small><strong>Librería test/lib</strong><span>Ensamblador, ISS, modelos SPI, banco del SoC y rutinas de firmware, con diagramas.</span></a>
+<a class="card" href="{{ '/development/test-lib/' | relative_url }}"><small>Calidad</small><strong>Banco de pruebas test/tb</strong><span>Banco Verilog con ensamblador, ISS, modelos de flash, RAM y UART, y su protocolo con cocotb.</span></a>
 <a class="card" href="{{ '/development/crear-tests/' | relative_url }}"><small>Calidad</small><strong>Cómo crear tests</strong><span>Recetas por nivel, registro en el Makefile, depuración e interrupciones.</span></a>
 </div>
 
@@ -54,13 +54,13 @@ Si buscas algo concreto:
 | Sintetizar para la Colorlight i9 | [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }}) |
 | Generar el GDS con LibreLane | [Flujo ASIC]({{ '/development/asic/' | relative_url }}) |
 | Escribir una prueba nueva | [Cómo crear tests]({{ '/development/crear-tests/' | relative_url }}) |
-| Consultar el ensamblador, el ISS o los modelos de memoria | [Librería test/lib]({{ '/development/test-lib/' | relative_url }}) |
+| Consultar el ensamblador, el ISS o los modelos de memoria | [Banco de pruebas test/tb]({{ '/development/test-lib/' | relative_url }}) |
 | Saber qué no funciona todavía | [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}) |
 
 ## Estado actual {#estado}
 
 <div class="callout nota" markdown="1">
-**La UART ya sale a 115 200 baudios.** Desde la refactorización de `uart.v` en `main`, con `clk_freq = 25000000` cada bit dura **217 ciclos** (115 207 baudios, +0,006 %). Las pruebas aún asumen 208 ciclos por bit y sus resultados guardados son anteriores a este cambio: véase [UART]({{ '/development/uart/' | relative_url }}) y [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}).
+**La UART ya sale a 115 200 baudios.** Desde la refactorización de `uart.v` en `main`, con `clk_freq = 25000000` cada bit dura **217 ciclos** (115 207 baudios, +0,006 %). Todo el banco de pruebas usa ya 217 ciclos por bit. La suite mide **157 de 164 pruebas superadas**; los siete fallos conocidos están en [UART]({{ '/development/uart/' | relative_url }}) y [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}).
 </div>
 
 - El controlador **multidrop** pasa sus 20 pruebas unitarias y el banco de registros SRAM sus 6. El **Quark** pasa 19 de 20: falla la que esperaba que `ecall`/`ebreak` fueran nulas (ahora actúan como `mret`).

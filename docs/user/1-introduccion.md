@@ -20,9 +20,8 @@ Dos consecuencias prácticas:
 
 ```text
 src/            RTL del diseño (femto.v, femtorv32_quark.v, femto_regfile_sram.v, MappedSPIMultidrop.v, perip_uart.v, uart.v)
-macros/         Macro SRAM del banco de registros (hoy solo el modelo de simulación)
-open_ram/       Configuración de OpenRAM para generar la macro
-test/           Suite de verificación cocotb + Icarus (lib/, unit/, integration/, functional/, e2e/, acceptance/)
+open_ram/       Configuración de OpenRAM (3 macros) y open_ram/macros/ con las macros generadas (.v, .lef, .gds, .lib)
+test/           Suite de verificación: cocotb + banco Verilog en Icarus (tb/, unit/, integration/, functional/, e2e/, acceptance/)
 test/firmware/  crt0.S, link.ld, hello.c y su Makefile
 config/         Envoltorio y pines para la FPGA Colorlight i9 (top_fpga.v, colorlight_i9.lpf)
 docs/           Esta documentación y el datasheet de Tiny Tapeout (info.md)
@@ -46,6 +45,8 @@ El decodificador mira solo `mem_address[31:16]`:
 |---|---|---|
 | `0x0000_0000` – `0x0000_FFFF` | Flash (código y constantes) | Se leen todos los anchos: `lb`, `lh`, `lw`, `lbu`, `lhu`. Escribir aquí no genera tráfico SPI. |
 | `0x0001_0000` – `0x0001_FFFF` | RAM SPI (datos y pila) | Solo `lw` y `sw` alineados. |
+| `0x0002_0000` – `0x0002_007F` | Mini RAM (128 B) | Solo con `FEMTO_MINI_STACK` (pruebas y FPGA; **no** en el *tapeout*). Admite `sb`, `sh` y `sw`. |
+| `0x0003_0000` – `0x0003_007F` | RAM de pila (128 B) | Igual que la anterior. Fuera de los 128 B, la lectura devuelve 0. |
 | `0x0040_0000` – `0x0040_FFFF` | UART y LED | Registros en `+0x08` y `+0x10`. |
 | Cualquier otra | Alias de la flash | La dirección de flash se toma de los bits `[21:2]` (4 MiB). |
 

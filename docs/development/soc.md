@@ -21,13 +21,16 @@ lead: "Cómo se conectan la CPU, el controlador SPI y la UART dentro de femto.v,
 
 ## Decodificador de direcciones {#decodificador}
 
-El selector `cs` tiene 7 bits en codificación *one-hot* y se calcula con `mem_address[31:16]`:
+El selector `cs` tiene 7 bits en codificación *one-hot* y se calcula con `mem_address[31:16]`. Las dos filas marcadas con (*) solo existen si se compila con `FEMTO_MINI_STACK` (pruebas y FPGA); el *tapeout* de 4×2 mosaicos **no** las incluye:
 
 | `mem_address[31:16]` | `cs` | Destino |
 |---|---|---|
 | `0x0000` | `7'b0000001` (`cs[0]`) | Flash |
 | `0x0001` | `7'b1000000` (`cs[6]`) | RAM SPI |
+| `0x0002` (*) | `7'b0000010` (`cs[1]`) | Mini RAM: 128 B en `0x0002_0000`–`0x0002_007F` |
+| `0x0003` (*) | `7'b0000100` (`cs[2]`) | RAM de pila: 128 B en `0x0003_0000`–`0x0003_007F` |
 | `0x0040` | `7'b0100000` (`cs[5]`) | UART |
+| `0x0002`/`0x0003` fuera de los 128 B (*) | `7'b0000000` | Nada: la lectura devuelve 0 |
 | cualquier otro | `7'b0000001` | Flash (alias) |
 
 Esa última fila es la causa de que las direcciones sin mapear devuelvan datos de la flash en lugar de un error. La dirección que recibe la flash es `mem_address[21:2]`: veinte bits de palabra, 4 MiB.
@@ -35,6 +38,10 @@ Esa última fila es la causa de que las direcciones sin mapear devuelvan datos d
 <div class="callout nota" markdown="1">
 **Nombres heredados.** En `femto.v`, la señal `RAM_rdata` transporta los datos de la **flash**, y `dpram_dout` los de la **RAM SPI**. Vienen de versiones anteriores del diseño; conviene tenerlo presente al leer el código.
 </div>
+
+## Mini RAM y RAM de pila (opcionales) {#miniram}
+
+Con `FEMTO_MINI_STACK`, `femto.v` instancia `femto_miniram` (variables `.data`/`.bss`) y `femto_stackram` (pila). Cada una envuelve una macro OpenRAM de 32 palabras × 32 bits (128 B) con **escritura por byte** y **sin estados de espera**: no aportan `rbusy` ni `wbusy`. Como la SPI RAM solo admite palabras completas (DEF-S3), son el único destino de datos donde `sb` y `sh` funcionan. Las generan `make ram` y `make ram-build` a partir de `open_ram/*.py` (véase [Flujo ASIC]({{ '/development/asic/' | relative_url }})).
 
 ## Multiplexor de lectura {#mux}
 
@@ -44,6 +51,8 @@ Un segundo bloque combinacional elige `mem_rdata` según `cs`:
 case (cs)
   7'b1000000: mem_rdata = dpram_dout;   // RAM SPI
   7'b0100000: mem_rdata = uart_dout;    // UART
+  7'b0000100: mem_rdata = stack_dout;   // RAM de pila (*)
+  7'b0000010: mem_rdata = mini_dout;    // mini RAM (*)
   7'b0000001: mem_rdata = RAM_rdata;    // flash
   default:    mem_rdata = 32'h00000000;
 endcase

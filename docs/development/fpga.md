@@ -12,7 +12,8 @@ lead: "El mismo RTL de src/ sintetizado para la Colorlight i9 (Lattice ECP5), co
 | FPGA | Lattice ECP5 LFE5U-45F-6BG381C (`--45k --package CABGA381 --speed 6`) |
 | Reloj | 25 MHz de la placa (pin P3) |
 | Módulo superior | `top_fpga` (`config/top_fpga.v`) |
-| Fuentes | `src/femto.v`, `src/femtorv32_quark.v`, `src/femto_regfile_sram.v`, `config/sky130_sram_32x32_1rw1r_fpga.v`, `src/perip_uart.v`, `src/uart.v`, `src/MappedSPIMultidrop.v`, `config/top_fpga.v` |
+| Fuentes | `src/femto.v`, `src/femtorv32_quark.v`, `src/femto_regfile_sram.v`, `src/femto_miniram.v`, `src/femto_stackram.v`, `config/sky130_sram_*_fpga.v` (las tres macros), `src/perip_uart.v`, `src/uart.v`, `src/MappedSPIMultidrop.v`, `config/top_fpga.v` |
+| Definiciones | `-DFEMTO_MINI_STACK` (siempre); `-DFW_AT_ZERO` si `FW_OFFSET=0` |
 | Restricciones | `config/colorlight_i9.lpf` |
 
 <div class="callout aviso" markdown="1">
@@ -21,7 +22,11 @@ lead: "El mismo RTL de src/ sintetizado para la Colorlight i9 (Lattice ECP5), co
 
 ## El banco de registros en la FPGA {#sram}
 
-En el chip el banco de registros es una macro OpenRAM; en la FPGA esa macro no existe. `config/sky130_sram_32x32_1rw1r_fpga.v` define un módulo **con el mismo nombre e interfaz** (`sky130_sram_32x32_1rw1r`) y el mismo comportamiento ciclo a ciclo (lectura síncrona), escrito con una matriz de 32 palabras que Yosys puede sintetizar. Así `femto_regfile_sram.v` y el núcleo son idénticos en ASIC, simulación y FPGA. No incluye retardos ni valores `X`, por lo que es más permisivo que el modelo de simulación.
+En el chip el banco de registros es una macro OpenRAM; en la FPGA esa macro no existe. `config/sky130_sram_32x32_1rw1r_fpga.v` define un módulo **con el mismo nombre e interfaz** (`sky130_sram_32x32_1rw1r`) y el mismo comportamiento ciclo a ciclo (lectura síncrona), escrito con una matriz de 32 palabras que Yosys puede sintetizar. Así `femto_regfile_sram.v` y el núcleo son idénticos en ASIC, simulación y FPGA. Lo mismo hacen `config/sky130_sram_miniram_32x32_fpga.v` y su equivalente de la pila para las dos RAM pequeñas.
+
+<div class="callout nota" markdown="1">
+**La FPGA compila con `FEMTO_MINI_STACK`**, así que incluye la mini RAM (`0x0002_0000`) y la RAM de pila (`0x0003_0000`), de 128 B cada una; el *tapeout* no las lleva. El firmware para la FPGA con esa pila se compila con `make -C test/firmware RAMS=4`.
+</div> No incluye retardos ni valores `X`, por lo que es más permisivo que el modelo de simulación.
 
 ## Comandos {#comandos}
 

@@ -36,24 +36,37 @@ Las fuentes deben estar en `src/` y listarse una por una. Cualquier archivo nuev
 
 El archivo marca como intocable todo lo que está bajo «DO NOT CHANGE ANYTHING BELOW THIS POINT». La restricción de 25 ns es independiente del reloj nominal de 25 MHz de la placa (40 ns): da margen frente al nominal.
 
-## Macro SRAM del banco de registros {#macro}
+## Macros SRAM {#macro}
 
-El banco de registros del núcleo no son flip-flops sino una **macro OpenRAM** `sky130_sram_32x32_1rw1r` (32 palabras de 32 bits, un puerto de lectura/escritura y otro de solo lectura). El diseño la instancia a través de `femto_regfile_sram.v`; para Yosys existe una caja negra en `src/sky130_sram_32x32_1rw1r_bb.v`.
+El diseño usa **tres macros OpenRAM** de 32 palabras × 32 bits, generadas a partir de `open_ram/*.py` y guardadas en `open_ram/macros/`:
 
-`src/config.json` declara la macro en el bloque `MACROS` y la coloca en `femto0.CPU.regfile.u_sram`, en la posición `[15, 30]` con orientación `N`. Además referencia sus archivos mediante `EXTRA_LEFS`, `EXTRA_GDS_FILES` y `EXTRA_LIBS`, y conecta su alimentación con `PDN_MACRO_CONNECTIONS` (`vccd1` y `vssd1`).
+| Macro | Puertos | Uso | ¿En el *tapeout*? |
+|---|---|---|---|
+| `sky130_sram_32x32_1rw1r` | 1 lectura/escritura + 1 solo lectura | Banco de registros del núcleo (`femto_regfile_sram.v`) | Sí |
+| `sky130_sram_miniram_32x32` | 1 lectura/escritura | Mini RAM de 128 B en `0x0002_0000` (`femto_miniram.v`) | No |
+| `sky130_sram_stack_32x32` | 1 lectura/escritura | RAM de pila de 128 B en `0x0003_0000` (`femto_stackram.v`) | No |
 
-| Archivo en `macros/` | Origen | Estado en la rama `dvillamor` |
-|---|---|---|
-| `sky130_sram_32x32_1rw1r.v` | Modelo funcional para simulación | Modelo de sustitución escrito a mano |
-| `sky130_sram_32x32_1rw1r.lef` | OpenRAM | **Falta** |
-| `sky130_sram_32x32_1rw1r.gds` | OpenRAM | **Falta** |
-| `sky130_sram_32x32_1rw1r_TT_1p8V_25C.lib` | OpenRAM | **Falta** |
+Las dos últimas solo se instancian si se define `FEMTO_MINI_STACK` (pruebas y FPGA). **No caben en el *tapeout* de 4×2 mosaicos**, que solo aloja la macro del banco de registros y la lógica; por eso no están en `source_files` de `info.yaml` ni en `MACROS` de `src/config.json`.
+
+`src/config.json` declara la macro del banco de registros en el bloque `MACROS` y la coloca en `femto0.CPU.regfile.u_sram`, en la posición `[15, 11]` con orientación `N`. Referencia sus archivos mediante `EXTRA_LEFS`, `EXTRA_GDS_FILES` y `EXTRA_LIBS`, y conecta su alimentación con `PDN_MACRO_CONNECTIONS` (`vccd1` y `vssd1`). Para Yosys existe una caja negra en `src/sky130_sram_32x32_1rw1r_bb.v`.
+
+Cada macro tiene en `open_ram/macros/` cuatro archivos: `.v` (modelo de simulación), `.lef`, `.gds` y `_TT_1p8V_25C.lib`.
 
 <div class="callout aviso" markdown="1">
-Mientras falten el LEF, el GDS y el `.lib`, `make harden` no puede completar el flujo: `src/config.json` apunta a archivos que no existen. La macro se genera con OpenRAM a partir de `open_ram/sram_32x32_1rw1r_config.py`; el `macros/README.md` pide copiar a esa carpeta los archivos producidos y comprobar que los pines del LEF coinciden con la caja negra. Si OpenRAM añade una columna de reserva (`spare_wen0` y buses de 33 bits) habrá que ajustar la caja negra, el envoltorio y el modelo.
+**El `.v` del banco de registros sigue siendo un modelo escrito a mano.** Su cabecera dice «MODELO FUNCIONAL DE SUSTITUCION» y pide reemplazarlo por el que genera OpenRAM; los `.v` de la mini RAM y de la pila sí son salida de OpenRAM. El `open_ram/macros/README.md` también está desactualizado: sigue diciendo que faltan el LEF, el GDS y el `.lib`, que ya están en la carpeta.
 </div>
 
-La simulación no se ve afectada: usa el modelo funcional de `macros/`. Para la FPGA se sustituye por `config/sky130_sram_32x32_1rw1r_fpga.v` (véase [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }})).
+### Generar las macros con `make ram` {#ram}
+
+```bash
+make ram-setup       # una vez: venv de OpenRAM y celdas SRAM de sky130 (necesita git y make en el host)
+make ram             # genera las tres macros
+make ram ramreg      # o solo una: ramreg, ramstack o miniram
+```
+
+`make ram-setup` copia el submódulo `openram/` a `build/openram-src` (el submódulo no se modifica). `make ram` ejecuta OpenRAM dentro de `podman` con la configuración `open_ram/sram_*_config.py` y copia el `.v`, el `.lef`, el `.gds` y el `.lib` resultantes a `open_ram/macros/`.
+
+La simulación usa los `.v` de esa carpeta. Para la FPGA, el banco de registros se sustituye por `config/sky130_sram_32x32_1rw1r_fpga.v` (véase [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }})).
 
 ## Endurecimiento con `make` {#harden}
 
@@ -84,7 +97,7 @@ make clean         # borra runs/ y tt-submission/
 |---|---|---|
 | `gds` | `gds` → `precheck`, `gl_test` y `viewer` | Genera el GDS con `tt-gds-action`, pasa el *precheck* de Tiny Tapeout, repite una prueba a nivel de compuertas y publica un visor |
 | `docs` | `docs` | Construye el *datasheet* con `docs/info.md` |
-| `test` | `test` | Instala Icarus, ejecuta `make acceptance` y falla si el XML trae `<failure` |
+| `test` | `test` | Instala Icarus y cocotb, ejecuta `make acceptance JOBS=2` y publica la tabla de resultados en el resumen del *job* |
 | `fpga` | `fpga` | *Bitstream* para ICE40UP5K; desactivado por defecto |
 
 Todas las acciones apuntan a la versión `ttsky25b` de `tt-gds-action`.
