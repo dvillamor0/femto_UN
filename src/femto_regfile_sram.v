@@ -35,10 +35,8 @@ module femto_regfile_sram (
     wire       csb1  = ~rd_en;
 
     sky130_sram_32x32_1rw1r u_sram (
-`ifdef USE_POWER_PINS
-        .vccd1  (1'b1),
-        .vssd1  (1'b0),
-`endif
+        // vccd1/vssd1 sin conectar a proposito: los cablea la PDN (PDN_MACRO_CONNECTIONS en config.json).
+        // Atarlos a constantes en el RTL da PORTSHORT en el lint de TT (son inout en la macro).
         // puerto 0: lectura/escritura (rs2 y escritura de rd)
         .clk0   (clk),
         .csb0   (csb0),

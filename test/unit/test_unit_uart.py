@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-PRUEBAS UNITARIAS de src/perip_uart.v + src/uart.v  (RTL del silicio f15fccd)
+PRUEBAS UNITARIAS de src/perip_uart.v + src/uart.v  (UART refactorizada: CLKS_PER_BIT = (f + baud/2)/baud = 217 a 25 MHz, tx_wr por NIVEL, rx_ack limpia rx_avail y rx_error)
 
 Se instancia como en femto.v:  clk_freq = 25 MHz, baud = 115200  (-P en COMPILE_ARGS).
 Mapa de registros (addr = mem_address[4:0]):
@@ -12,10 +12,18 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
-from spimodels import geti
+
+
+def geti(sig, default=None):
+    try:
+        return int(sig.value)
+    except (ValueError, TypeError):
+        return default
+
 
 CLK_FREQ, BAUD = 25_000_000, 115200
-IDEAL_CPB = CLK_FREQ / BAUD                 # 234.375 ciclos/bit esperados por la especificación
+IDEAL_CPB = CLK_FREQ / BAUD                 # 217.014 ciclos/bit ideales
+CPB = (CLK_FREQ + BAUD // 2) // BAUD        # 217: CLKS_PER_BIT del RTL
 DATA, CTRL = 0x08, 0x10
 
 
@@ -123,8 +131,8 @@ async def test_tx_frame_format(dut):
         await send_byte(dut, val)
         edges, levels = await capture_frame(dut)
         # el primer elemento de `levels` es 1 ciclo después del flanco de bajada de inicio
-        cpb = round(sum(b - a for a, b in zip(edges, edges[1:])) / max(1, len(edges) - 1)) if len(edges) > 2 else 208
-        bits = decode([0] + levels, 208)
+        cpb = round(sum(b - a for a, b in zip(edges, edges[1:])) / max(1, len(edges) - 1)) if len(edges) > 2 else CPB
+        bits = decode([0] + levels, CPB)
         got = sum(b << i for i, b in enumerate(bits[1:9]))
         assert bits[0] == 0 and bits[9] == 1, f"inicio/parada incorrectos para 0x{val:02x}: {bits}"
         assert got == val, f"TX 0x{val:02x} -> 0x{got:02x}"
@@ -143,7 +151,7 @@ async def test_tx_baud_rate_vs_spec(dut):
     f_ok = cpb * BAUD
     dut._log.info(f"ciclos/bit medidos = {cpb:.1f}  (ideal {IDEAL_CPB:.1f})  error de baud = {-err:+.1f} %  "
                   f"-> baud exacto sólo con clk = {f_ok/1e6:.3f} MHz")
-    assert abs(err) <= 3.0, (f"ciclos/bit = {cpb:.1f} vs {IDEAL_CPB:.1f} ideal: baud real a 27 MHz = "
+    assert abs(err) <= 3.0, (f"ciclos/bit = {cpb:.1f} vs {IDEAL_CPB:.1f} ideal: baud real a 25 MHz = "
                               f"{CLK_FREQ / cpb:.0f} ({-err:+.1f} %). Correcto sólo a {f_ok / 1e6:.2f} MHz")
 
 
@@ -172,9 +180,9 @@ async def send_rx_frame(dut, val, cpb, stop=1):
 
 @cocotb.test()
 async def test_rx_at_own_timebase(dut):
-    """Recepción con el periodo de bit del propio RTL (208 ciclos): rx_avail, dato y rx_ack."""
+    """Recepción con el periodo de bit del propio RTL (217 ciclos): rx_avail, dato y rx_ack."""
     await setup(dut)
-    await send_rx_frame(dut, 0xA7, 208)
+    await send_rx_frame(dut, 0xA7, CPB)
     await ClockCycles(dut.clk, 400)
     st = await bus_read(dut, CTRL)
     assert st & 0x100, f"rx_avail no se activó (estado=0x{st:03x})"
@@ -216,7 +224,7 @@ async def test_rx_from_ideal_115200_sender(dut):
 async def test_rx_framing_error(dut):
     """Bit de parada = 0 => rx_error (bit 7) y no se marca rx_avail."""
     await setup(dut)
-    await send_rx_frame(dut, 0x5A, 208, stop=0)
+    await send_rx_frame(dut, 0x5A, CPB, stop=0)
     await ClockCycles(dut.clk, 400)
     st = await bus_read(dut, CTRL)
     assert st & 0x80, f"rx_error no se activó (estado=0x{st:03x})"
@@ -226,19 +234,56 @@ async def test_rx_framing_error(dut):
 @cocotb.test()
 async def test_rx_back_to_back_frames(dut):
     """Dos bytes consecutivos con 1 bit de parada (lo que envía un PC/USB-UART): ambos deben recibirse.
-    Se usa el periodo de bit propio del RTL (208) para aislar el defecto de la deriva de baud."""
+    Se usa el periodo de bit propio del RTL (217) para aislar el defecto de la deriva de baud."""
     await setup(dut)
     got = []
     async def reader():
         for _ in range(4000):
             await ClockCycles(dut.clk, 1)
             st = geti(dut.d_out) if False else None
-    await send_rx_frame(dut, 0x11, 208)
+    await send_rx_frame(dut, 0x11, CPB)
     await ClockCycles(dut.clk, 1)
-    await send_rx_frame(dut, 0x22, 208)           # sin hueco: inicio inmediatamente tras la parada
+    await send_rx_frame(dut, 0x22, CPB)           # sin hueco: inicio inmediatamente tras la parada
     await ClockCycles(dut.clk, 500)
     st = await bus_read(dut, CTRL)
     d = await bus_read(dut, DATA)
     dut._log.info(f"estado=0x{st:03x} dato=0x{d:02x}")
     assert not (st & 0x80), "rx_error: se marcó error de trama en tramas consecutivas válidas"
     assert d == 0x22, f"se esperaba 0x22 (segundo byte), llegó 0x{d:02x}"
+
+
+@cocotb.test()
+async def test_tx_wr_level_retransmits(dut):
+    """UART nueva: tx_wr es un NIVEL (uart_ctrl[3]); si el firmware no lo baja, retransmite al quedar libre."""
+    await setup(dut)
+    frames = []
+
+    async def watch():
+        last = None
+        while True:
+            await RisingEdge(dut.clk)
+            st = geti(dut.uart0.tx_state)
+            if st == 1 and last != 1:           # entra en START
+                frames.append(1)
+            last = st
+    cocotb.start_soon(watch())
+    await bus_write(dut, DATA, 0x5A)
+    await bus_write(dut, CTRL, 0x08)                      # tx_wr = 1 y NO se baja
+    await ClockCycles(dut.clk, 2 * 10 * CPB + 200)
+    assert len(frames) >= 2, f"con tx_wr mantenido en 1 debía retransmitir (tramas={len(frames)})"
+    await bus_write(dut, CTRL, 0x00)
+    await ClockCycles(dut.clk, 12 * CPB)
+    assert not (await bus_read(dut, CTRL)) & 0x200, "tx_busy no bajó tras bajar tx_wr"
+
+
+@cocotb.test()
+async def test_rx_ack_clears_framing_error(dut):
+    """UART nueva: rx_ack (uart_ctrl[0]) limpia también rx_error."""
+    await setup(dut)
+    await send_rx_frame(dut, 0x5A, CPB, stop=0)
+    await ClockCycles(dut.clk, 400)
+    assert (await bus_read(dut, CTRL)) & 0x80, "rx_error no se activó"
+    await bus_write(dut, CTRL, 0x01)
+    await bus_write(dut, CTRL, 0x00)
+    await ClockCycles(dut.clk, 4)
+    assert not (await bus_read(dut, CTRL)) & 0x80, "rx_ack no limpió rx_error"

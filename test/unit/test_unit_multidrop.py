@@ -15,7 +15,8 @@ Interfaz del DUT (todo opera en el flanco de BAJADA de `clk`):
     pines SPI      : spi_sck  spi_cs_flash_n  spi_cs_ram_n  spi_io_o[3:0]  spi_io_oe[3:0]  spi_io_i[3:0]
 Parámetros: FLASH_DIV=2 (SCK flash = 4 ciclos de clk), RAM_DIV=5 (SCK RAM = 10 ciclos de clk).
 
-Los esclavos son modelos de spimodels.py conectados al MISMO bus: QspiFlashTarget (0xEB) y SpiTarget (RAM estándar).
+Los esclavos son modelos Verilog nativos conectados al MISMO bus (tb/femto_TB_multidrop.v): spiflash de PicoSoC (0xEB) y spiram_model (RAM estándar 0x03/0x02);
+spi_bus_mon registra las transacciones y cocotb las lee.
 Un monitor del banco comprueba cada ciclo las invariantes del bus (exclusión mutua de CS_N, SCK sólo del dueño,
 habilitaciones io_oe según la fase).
 """
@@ -26,8 +27,6 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Edge, FallingEdge, RisingEdge
 from cocotb.utils import get_sim_time
 
-from spimodels import QspiFlashTarget, SpiTarget, geti, getm
-
 SYS_NS = 20
 FLASH_DIV = 2
 RAM_DIV = 5
@@ -37,37 +36,99 @@ FLASH_CYCLES = 28
 RAM_CYCLES = 64
 
 
-class MdPins:
-    """Pines de un esclavo sobre el bus compartido. 3er valor de read(): nibble (flash) o IO0 = MOSI (RAM)."""
+def geti(sig, default=None):
+    try:
+        return int(sig.value)
+    except (ValueError, TypeError):
+        return default
 
-    def __init__(self, bench, which):
-        self.bench, self.dut, self.which = bench, bench.dut, which
-        self.quad = which == "flash"
-        self._cs = bench.dut.spi_cs_flash_n if self.quad else bench.dut.spi_cs_ram_n
-        self.triggers = [Edge(bench.dut.spi_sck), Edge(self._cs), Edge(bench.dut.spi_io_o)]
 
-    def read(self):
-        io = getm(self.dut.spi_io_o) & 0xF
-        return geti(self.dut.spi_sck, 0), geti(self._cs, 1), (io if self.quad else io & 1)
+def getm(sig, default=0):
+    """int(sig) tratando bits X/Z como 0."""
+    try:
+        return int(sig.value)
+    except (ValueError, TypeError):
+        s = str(sig.value).lower().replace("x", "0").replace("z", "0")
+        return int(s, 2) if s else default
 
-    def drive_miso(self, v):
-        self.bench.drive(self.which, v)
+
+class MemView:
+    """Memoria de bytes de un modelo Verilog (flash0.memory / ram0.mem): acceso por indice o rebanada."""
+
+    def __init__(self, arr, size):
+        self.arr, self.size = arr, size
+
+    def __setitem__(self, key, data):
+        start = key.start or 0
+        for k, b in enumerate(bytes(data)):
+            self.arr[(start + k) % self.size].value = b
+
+    def __getitem__(self, key):
+        return bytes(getm(self.arr[i % self.size]) for i in range(key.start or 0, key.stop))
+
+
+class FlashView:
+    """flash QSPI = spiflash (PicoSoC) en el banco Verilog; las transacciones las registra spi_bus_mon."""
+
+    def __init__(self, dut):
+        self.dut, self.mem = dut, MemView(dut.flash0.memory, 1 << 22)
+
+    @property
+    def transactions(self):
+        sm, out = self.dut.smon, []
+        n = geti(sm.nf, 0)
+        for i in range(n):
+            t = dict(cmd=getm(sm.fl_cmd[i]), addr=getm(sm.fl_addr[i]), mode_val=getm(sm.fl_mode[i]), n=getm(sm.fl_nrise[i]))
+            if i == n - 1:                       # tiempos de SCK sólo se conservan para la última transacción
+                t["rises"] = [int(sm.fl_rise_t[k].value) / 1000.0 for k in range(t["n"])]
+                t["falls"] = [int(sm.fl_fall_t[k].value) / 1000.0 for k in range(min(t["n"], 255))]
+            else:
+                t["rises"] = [0.0] * t["n"]
+                t["falls"] = []
+            out.append(t)
+        return out
+
+
+class RamView:
+    """SPI RAM = spiram_model en el banco Verilog."""
+
+    def __init__(self, dut):
+        self.dut, self.mem = dut, MemView(dut.ram0.mem, 1 << 16)
+
+    def get_word_be(self, a):
+        return int.from_bytes(self.mem[a:a + 4], "big")
+
+    def set_word_be(self, a, v):
+        self.mem[a:a + 4] = (v & 0xFFFFFFFF).to_bytes(4, "big")
+
+    @property
+    def transactions(self):
+        sm, out = self.dut.smon, []
+        n = geti(sm.nr, 0)
+        for i in range(n):
+            t = dict(cmd=getm(sm.rm_cmd[i]), addr=getm(sm.rm_addr[i]), n=getm(sm.rm_nrise[i]), wdata=getm(sm.rm_wdata[i]))
+            if i == n - 1:
+                t["rises"] = [int(sm.rm_rise_t[k].value) / 1000.0 for k in range(min(t["n"], 255))] + [0.0] * max(0, t["n"] - 255)
+                t["falls"] = [int(sm.rm_fall_t[k].value) / 1000.0 for k in range(min(t["n"], 255))]
+            else:
+                t["rises"] = [0.0] * t["n"]
+                t["falls"] = []
+            out.append(t)
+        return out
 
 
 class MdBench:
+    """cocotb hace de CPU (strobes, lectura de busy/rdata) sobre el banco Verilog femto_TB (tb/femto_TB_multidrop.v):
+    MappedSPIMultidrop + flash QSPI (spiflash) + SPI RAM (spiram_model) en el MISMO bus + spi_bus_mon."""
+
     def __init__(self, dut, miso_delay_ns=0.0):
         self.dut = dut
-        self.drv = {"flash": 0, "ram": 0}
-        self.flash = QspiFlashTarget(MdPins(self, "flash"), miso_delay_ns=miso_delay_ns, size=1 << 22)
-        self.ram = SpiTarget(MdPins(self, "ram"), kind="ram", profile="standard",
-                             miso_delay_ns=miso_delay_ns, size=1 << 16)
+        self.miso_delay_ns = miso_delay_ns
+        self.flash = FlashView(dut)
+        self.ram = RamView(dut)
         self.violations = []
         self.oe_seen = {"flash": {}, "ram": set()}    # flash: {io_oe: [nº de subidas de SCK vistas]}
         self.sck_seen_by = {"flash": 0, "ram": 0, "idle": 0}
-
-    def drive(self, who, v):
-        self.drv[who] = v
-        self.dut.spi_io_i.value = (self.drv["flash"] & 0xF) | ((self.drv["ram"] & 1) << 1)
 
     async def start(self, reset_cycles=6):
         d = self.dut
@@ -79,9 +140,7 @@ class MdBench:
         d.ram_wr.value = 0
         d.ram_word_address.value = 0
         d.ram_wdata.value = 0
-        d.spi_io_i.value = 0
-        cocotb.start_soon(self.flash.run())
-        cocotb.start_soon(self.ram.run())
+        d.miso_dly_ps.value = int(self.miso_delay_ns * 1000)      # retardo de salida (tV) de los esclavos
         await ClockCycles(d.clk, reset_cycles)
         await FallingEdge(d.clk)
         d.reset.value = 1
@@ -117,7 +176,7 @@ class MdBench:
                 if oe != 0b1101 or (io_o >> 2) != 0b11:
                     self.violations.append(f"{t}ns: RAM: io_oe={oe:04b} io_o={io_o:04b} (esperado 1101 y IO2/IO3 = 1)")
             else:
-                n = len(self.flash.cur["rises"]) if self.flash.cur else 0
+                n = geti(d.smon.fl_nr_now, 0)                 # pulsos de SCK de la transacción de flash en curso
                 self.oe_seen["flash"].setdefault(oe, []).append(n)
                 if oe not in (0b1101, 0b1111, 0b0000):
                     self.violations.append(f"{t}ns: flash: io_oe={oe:04b} inesperado")
@@ -556,3 +615,37 @@ async def test_reset_during_ram_transaction(dut):
     await ClockCycles(dut.clk, 4)
     r = await b.ram_read(0x70)
     assert r["rdata"] == 0x0A0B0C0D, f"tras el reset: 0x{r['rdata']:08x}"
+
+
+@cocotb.test()
+async def test_addresses_sampled_at_strobe(dut):
+    """Contrato del RTL: las direcciones se muestrean al aceptar el strobe; cambiar la dirección justo después no afecta la lectura."""
+    b = await make_bench(dut)
+    b.put_flash_word(4, 0x44444444)
+    b.put_flash_word(5, 0x55555555)
+    await RisingEdge(dut.clk)
+    dut.flash_word_address.value = 4
+    dut.flash_rstrb.value = 1
+    await RisingEdge(dut.clk)
+    dut.flash_rstrb.value = 0
+    dut.flash_word_address.value = 5                    # cambia justo tras el strobe
+    while geti(dut.flash_rbusy) == 1:
+        await RisingEdge(dut.clk)
+    assert geti(dut.flash_rdata) == 0x44444444, f"rdata=0x{geti(dut.flash_rdata):08x}: debía leerse la palabra 4"
+    assert b.flash.transactions[0]["addr"] == 0x10, "dirección enviada a la flash"
+    b.check_bus()
+
+
+@cocotb.test()
+async def test_rdata_held_after_busy_falls(dut):
+    """Contrato del RTL: rdata es válido al bajar busy y se mantiene estable hasta el siguiente pedido."""
+    b = await make_bench(dut)
+    b.put_flash_word(6, 0xCAFE0006)
+    await b.flash_read(6)
+    await b.idle(200)
+    assert geti(dut.flash_rdata) == 0xCAFE0006, "flash_rdata no se mantuvo 200 ciclos tras busy"
+    b.ram.set_word_be(0x60, 0xBEEF0060)
+    await b.ram_read(0x60)
+    await b.idle(200)
+    assert geti(dut.ram_rdata) == 0xBEEF0060, "ram_rdata no se mantuvo 200 ciclos tras busy"
+    b.check_bus()

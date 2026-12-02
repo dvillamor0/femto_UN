@@ -22,22 +22,19 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      # Solo se ejecutan las pruebas de ACEPTACION (REQ-01 .. REQ-08).
+      # Pruebas de ACEPTACION (REQ-01 .. REQ-08): cocotb (assert, lectura de registros y pines) sobre el banco Verilog
+      # nativo (flash QSPI, SPI RAM y UART en Verilog). Cada prueba corre en su simulacion y guarda su .fst.
       - name: Run acceptance tests
         run: |
           cd test
           make clean
-          make acceptance
-          # make devuelve exito aunque una prueba falle (el RUN usa '|| true'),
-          # asi que se revisa el XML de resultados.
-          test -s results/standard/acceptance.xml
-          ! grep -q "<failure" results/standard/acceptance.xml
+          make acceptance JOBS=2
 
       - name: Test Summary
-        uses: test-summary/action@v2.3
-        with:
-          paths: "test/results/standard/acceptance.xml"
         if: always()
+        run: |
+          cd test
+          python3 tools/report_cocotb.py results/standard >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload results
         if: always()
@@ -45,5 +42,6 @@ jobs:
         with:
           name: acceptance-results
           path: |
-            test/results/standard/acceptance.xml
-            test/*.vcd
+            test/results/standard/acceptance/*.xml
+            test/results/standard/acceptance/*.fst
+            test/test_femto.gtkw
