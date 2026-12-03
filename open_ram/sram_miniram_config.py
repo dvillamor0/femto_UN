@@ -3,7 +3,7 @@
 # Compilar con `make ram miniram` (raiz del repo, podman; antes una vez `make ram-setup`).
 
 word_size      = 32
-num_words      = 32
+num_words      = 16
 write_size     = 8        # escritura por byte -> wmask0[3:0]
 words_per_row  = 1
 num_rw_ports   = 1
