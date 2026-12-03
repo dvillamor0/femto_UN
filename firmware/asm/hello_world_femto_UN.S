@@ -1,6 +1,7 @@
 .section .text
 .global _start
 _start:
+    nop                         /* R1: la instruccion en 0x0000 se pierde tras reset */
     lui   t1, 0x400
     addi  t1, t1, 8
     lui   t2, 0x400

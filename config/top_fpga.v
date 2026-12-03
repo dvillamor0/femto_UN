@@ -5,16 +5,14 @@
 //
 //   * Codigo : flash W25Q64 de la placa, cableada a los pines de configuracion del ECP5.
 //              Su SCK solo se alcanza con la primitiva USRMCLK; CS#/IO0..IO3 son pines normales.
-//   * Datos  : SPI RAM externa en cabecera (ram_*).
-//   * tt_um_femto saca UN solo bus (SCK, IO0..3) con dos CS#: aqui se replica el bus hacia la flash
-//     y hacia la RAM y la entrada se selecciona con el CS# de la flash.
-//   * Arranque: flash_qe_init asegura QE=1 en la flash y solo despues suelta la CPU.
-//   * Offset: la flash tambien guarda el bitstream del FPGA desde la direccion 0, asi que el
-//     firmware vive en 0x400000.  Como la netlist no se puede tocar, se inserta el bit 22 de la
-//     direccion de la lectura 0xEB "al vuelo" (la CPU solo genera direcciones < 4 MiB).
-//     -DFW_AT_ZERO desactiva el offset (firmware en 0, bitstream solo por JTAG/SRAM).
+//              En la Colorlight i9 v7.2, WP#(IO2)/HOLD#(IO3) de la W25Q64 no llegan al ECP5,
+//              por lo que en FPGA (con -DFPGA_FLASH_1BIT) se usa lectura SPI 1-bit (0x03).
+//   * Datos  : SPI RAM externa en cabecera (ram_*) o miniram/stackram internas (-DFEMTO_MINI_STACK).
+//   * Arranque: envia 16 ciclos dummy en USRMCLK con CS#=1 para despertar el mux CCLK del ECP5.
+//   * Offset : la flash tambien guarda el bitstream del FPGA desde la direccion 0, asi que el
+//              firmware vive en 0x400000 (bit 22 forzado a 1 salvo -DFW_AT_ZERO).
 //
-// Defines:  FW_AT_ZERO, LED_ACTIVE_HIGH, SIM (reset corto en simulacion).
+// Defines:  FPGA_FLASH_1BIT, FW_AT_ZERO, LED_ACTIVE_HIGH, SIM.
 
 `default_nettype none
 
@@ -37,7 +35,7 @@ module top_fpga (
 );
 
     // ------------------------------------------------------------------
-    // Reset de arranque (~42 ms a 25 MHz) y secuencia QE de la flash
+    // Reset de arranque (~42 ms a 25 MHz) y wakeup de USRMCLK
     // ------------------------------------------------------------------
 `ifdef SIM
     localparam POR_BITS = 6;                     // simulacion: reset corto
@@ -48,16 +46,29 @@ module top_fpga (
     wire       por_done = por_cnt[POR_BITS];
     always @(posedge clk) if (!por_done) por_cnt <= por_cnt + 1'b1;
 
-    wire init_cs_n, init_sck, init_mosi, init_done, init_fail;
-    wire [3:0] flash_in;                         // lo que se lee en los pines de la flash
+    // El primer par de flancos de USRMCLK tras configuracion se pierde despertando el mux CCLK.
+    reg [8:0] wake_cnt = 0;
+    wire      wake_done = wake_cnt[8];
+    always @(posedge clk) if (por_done && !wake_done) wake_cnt <= wake_cnt + 1'b1;
+    wire      wake_sck = wake_cnt[3];
 
+    wire [3:0] flash_in;
+`ifdef FPGA_FLASH_1BIT
+    wire init_done = wake_done;
+    wire init_fail = 1'b0;
+    wire init_cs_n = 1'b1;
+    wire init_sck  = 1'b0;
+    wire init_mosi = 1'b0;
+`else
+    wire init_cs_n, init_sck, init_mosi, init_done, init_fail;
     flash_qe_init #(.DIV(4)) u_init (
-        .clk(clk), .rst_n(por_done),
+        .clk(clk), .rst_n(wake_done),
         .cs_n(init_cs_n), .sck(init_sck), .mosi(init_mosi), .miso(flash_in[1]),
         .done(init_done), .fail(init_fail)
     );
+`endif
 
-    wire cpu_rst_n = rst_n & init_done;          // la CPU no arranca hasta tener QE=1
+    wire cpu_rst_n = rst_n & init_done;
 
     // ------------------------------------------------------------------
     // tt_um_femto
@@ -70,8 +81,6 @@ module top_fpga (
     // ui_in[2] = RXD ; ui_in[3] = IRQ (sin usar)
     wire [7:0] ui_in_w = {4'b0000, 1'b0, uart_rx, 2'b00};
 
-    // Con la netlist de TT, tt_um_femto trae ademas los pines inout VPWR/VGND: se dejan sin
-    // conectar (los modelos de celdas los ignoran), asi la instancia es la misma en RTL y netlist.
     tt_um_femto u_soc (
         .ui_in(ui_in_w), .uo_out(uo_out), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
         .ena(1'b1), .clk(clk), .rst_n(cpu_rst_n)
@@ -80,39 +89,46 @@ module top_fpga (
     assign uart_tx = uo_out[7];
 
     // ------------------------------------------------------------------
-    // Offset del firmware en la flash: bit 22 de la direccion del comando 0xEB
-    //   Flujo del controlador: 8 ciclos de comando, luego el 1er nibble de direccion (A23..A20)
-    //   se presenta tras el 8o flanco de bajada de SCK.  IO2 de ese nibble = A22.
+    // Offset del firmware en la flash: bit 22 de la direccion
+    //   En 0x03 (1-bit): 8 ciclos cmd + A23 (ciclo 8) + A22 (ciclo 9, en IO0)
+    //   En 0xEB (4-bit): 8 ciclos cmd + A23..A20 (ciclo 8, A22 en IO2)
     // ------------------------------------------------------------------
     reg       sck_prev = 1'b0;
     reg [3:0] fall_cnt = 4'd0;
     always @(posedge clk) begin
         sck_prev <= soc_sck;
-        if (soc_cs_f_n)                       fall_cnt <= 4'd0;
+        if (soc_cs_f_n)                                    fall_cnt <= 4'd0;
         else if (sck_prev & ~soc_sck && fall_cnt != 4'd15) fall_cnt <= fall_cnt + 4'd1;
     end
 `ifdef FW_AT_ZERO
     wire force_a22 = 1'b0;
+`elsif FPGA_FLASH_1BIT
+    wire force_a22 = init_done & ~soc_cs_f_n & (fall_cnt == 4'd9);
 `else
     wire force_a22 = init_done & ~soc_cs_f_n & (fall_cnt == 4'd8);
 `endif
 
     // ------------------------------------------------------------------
-    // Pines de la flash: init (antes de init_done) o SoC (despues)
+    // Pines de la flash
     // ------------------------------------------------------------------
     wire [3:0] soc_io_o  = uio_out[3:0];
     wire [3:0] soc_io_oe = uio_oe[3:0];
 
-    wire       f_cs_n = init_done ? soc_cs_f_n : init_cs_n;
-    wire       f_sck  = init_done ? soc_sck    : init_sck;
+    wire       f_cs_n = !wake_done ? 1'b1 : (init_done ? soc_cs_f_n : init_cs_n);
+    wire       f_sck  = !wake_done ? wake_sck : (init_done ? soc_sck : init_sck);
+`ifdef FPGA_FLASH_1BIT
+    wire [3:0] f_o    = init_done ? (soc_io_o | {3'b000, force_a22})
+                                  : 4'b1100;
+`else
     wire [3:0] f_o    = init_done ? (soc_io_o | {1'b0, force_a22, 2'b00})
-                                  : {2'b11, 1'b0, init_mosi};     // IO2/IO3 = 1 (WP#/HOLD#)
-    wire [3:0] f_oe   = init_done ? soc_io_oe : 4'b1101;          // IO1 = MISO (entrada)
+                                  : {2'b11, 1'b0, init_mosi};
+`endif
+    wire [3:0] f_oe   = init_done ? soc_io_oe : 4'b1101;
 
     assign flash_cs_n = f_cs_n;
 
-    // SCK de la flash: pin dedicado CCLK, solo accesible por USRMCLK (USRMCLKTS=0: salida activa)
-    USRMCLK u_usrmclk (.USRMCLKI(f_sck), .USRMCLKTS(1'b0));
+    // SCK de la flash: pin dedicado CCLK, solo accesible por USRMCLK
+    USRMCLK u_usrmclk (.USRMCLKI(f_sck), .USRMCLKTS(!wake_done ? 1'b0 : f_cs_n));
 
     genvar i;
     generate
@@ -133,9 +149,7 @@ module top_fpga (
     assign uio_in = {4'b0000, soc_cs_f_n ? ram_io : flash_io};
 
     // ------------------------------------------------------------------
-    // LED (pin L2): refleja el bit LED de la CPU; parpadeo rapido si no se pudo habilitar QE.
-    // Polaridad: por defecto ACTIVO EN BAJO (LED de la placa a +3V3 por resistencia). Si en tu
-    // placa se enciende al reves, compila con LED_ACTIVE_HIGH=1 (make ... LED_ACTIVE_HIGH=1).
+    // LED (pin L2): refleja el bit LED de la CPU; parpadeo rapido si falla QE.
     // ------------------------------------------------------------------
     reg [21:0] blink = 22'd0;
     always @(posedge clk) blink <= blink + 22'd1;
@@ -146,7 +160,7 @@ module top_fpga (
     assign led = ~led_on;
 `endif
 
-    wire _unused = &{1'b0, uio_oe[7:4], uio_out[7:4], uo_out[5:3]};
+    wire _unused = &{1'b0, uio_oe[7:4], uio_out[7:4], uo_out[5:3], init_cs_n, init_sck, init_mosi};
 
 endmodule
 

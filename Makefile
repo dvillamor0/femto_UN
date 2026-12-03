@@ -203,7 +203,7 @@ $(1)/$(FPGA_TOP).bit: $(1)/$(FPGA_TOP).config
 	ecppack --compress $$< $$@
 endef
 
-$(eval $(call FPGA_RULES,build/fpga_rtl,$(FPGA_SRC_RTL),,))
+$(eval $(call FPGA_RULES,build/fpga_rtl,$(FPGA_SRC_RTL),-DFPGA_FLASH_1BIT,))
 # La netlist (puertas sky130) no cierra 25 MHz con el mapeo por defecto (21 MHz); con abc9 si (~25.7 MHz).
 $(eval $(call FPGA_RULES,build/fpga_gl,$(FPGA_SRC_GL),,-abc9))
 
