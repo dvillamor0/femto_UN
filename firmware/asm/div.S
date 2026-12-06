@@ -4,7 +4,7 @@
 div:
   addi sp,sp,-8        # save a3, a4, a5 on the stack
   sw   a3,0(sp) 
-  sw   a2,1(sp) 
+  sw   a2,4(sp) 
   
   mv    a2, a1
   mv    a1, a0         # a1/a2
@@ -29,7 +29,7 @@ div:
   bnez  a3, .L3        # a3 = 0? corrimiento de todos lis bits
 .L5:
   lw   a3,0(sp) 
-  lw   a2,1(sp) 
+  lw   a2,4(sp) 
   addi sp,sp,8      
   ret
   

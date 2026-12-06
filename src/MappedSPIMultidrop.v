@@ -110,6 +110,18 @@ module MappedSPIMultidrop #(
         p_data    = (ph == P_DATA);
 
         if (act_r) last_cyc = (cnt == 5'd31);                       // RAM: 32 ciclos por fase
+`ifdef FPGA_FLASH_1BIT
+        else       last_cyc = (cnt == ((ph == P_CMD) ? 5'd7 : (ph == P_ADDR) ? 5'd23 : 5'd31));
+
+        next_ph   = act_r ? ~ph : ((ph == P_ADDR) ? P_DATA : (ph + 2'd1)); // 0x03: CMD -> ADDR -> DATA
+
+        ld        = start;                                          // cargar cabecera
+        ldw       = fall_step & last_cyc & act_r & p_cmd & wr;      // RAM wr: recargar con wdata
+        smp1      = smp_q & ((act_r & p_data & ~wr) | (act_f & p_data));
+        smp4      = 1'b0;
+        sh1       = (fall_step & (act_f ? (p_cmd | (ph == P_ADDR)) : (p_cmd | wr))) | smp1;
+        sh4       = 1'b0;
+`else
         else       last_cyc = (cnt[2:0] == (((ph == P_ADDR) || (ph == P_TURN)) ? 3'd5 : 3'd7));
 
         next_ph   = act_r ? ~ph : (ph + 2'd1);                      // RAM: CMD <-> DATA
@@ -120,6 +132,7 @@ module MappedSPIMultidrop #(
         smp4      = smp_q & act_f & p_data;                         // flash : entra 1 nibble
         sh1       = (fall_step & (act_f ? p_cmd : (p_cmd | wr))) | smp1;  // sale / entra 1 bit
         sh4       = (fall_step & act_f & (ph == P_ADDR)) | smp4;          // sale / entra 1 nibble
+`endif
         fill      = smp1 & io_in[1];
     end
 
@@ -173,8 +186,13 @@ module MappedSPIMultidrop #(
 
     // registro de desplazamiento comun (sin reset: se recarga entero al iniciar)
     always @(negedge clk) begin
+`ifdef FPGA_FLASH_1BIT
+        if      (ld)  sh <= flash_rstrb ? {8'h03, 2'b00, flash_word_address, 2'b00}
+                                        : {6'b000000, 1'b1, ~ram_wr, 8'h00, ram_word_address};
+`else
         if      (ld)  sh <= flash_rstrb ? {8'hEB, 2'b00, flash_word_address, 2'b00}
                                         : {6'b000000, 1'b1, ~ram_wr, 8'h00, ram_word_address};
+`endif
         else if (ldw) sh <= ram_wdata;
         else if (sh1) sh <= {sh[30:0], fill};
         else if (sh4) sh <= {sh[27:0], io_in};
@@ -185,8 +203,13 @@ module MappedSPIMultidrop #(
     // ------------------------------------------------------------------
     // nib : fases de 4 lineas manejadas por el maestro (direccion y los 2 ciclos de modo)
     // rel : bus liberado (dummy y datos de la flash)
+`ifdef FPGA_FLASH_1BIT
+    wire nib = 1'b0;
+    wire rel = 1'b0;
+`else
     wire nib = act_f & ((ph == P_ADDR) | (ph == P_TURN));
     wire rel = act_f & ((ph == P_DATA) | ((ph == P_TURN) & (cnt[2] | cnt[1])));
+`endif
 
     assign spi_sck        = sck_q;
     assign spi_cs_flash_n = ~act_f;

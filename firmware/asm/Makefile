@@ -16,7 +16,7 @@ APP     ?= calculator
 LIBS     = bin_to_bcd.o mult.o div.o wait.o putchar.o getchar.o
 OBJECTS  = $(APP).o $(LIBS)
 
-.PHONY: all clean flash
+.PHONY: all clean flash run
 
 all: $(APP).bin $(APP).lst
 
@@ -40,6 +40,10 @@ $(APP).lst: $(APP).elf
 # Atajo directo para grabar en la FPGA Colorlight i9 (offset 0x400000)
 flash: $(APP).bin
 	$(MAKE) -C ../.. fpga-fw FW=firmware/asm/$(APP).bin
+
+# Firmware + bitstream en el orden correcto (grabar la flash borra la SRAM del FPGA, el bitstream va al final)
+run: flash
+	$(MAKE) -C ../.. fpga-prog
 
 clean:
 	rm -f *.o *.elf *.bin *.map *.lst *.hex

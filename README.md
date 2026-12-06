@@ -57,7 +57,7 @@ Resultados de la compilación a 25 MHz: RTL ≈ 31–40 MHz máx.; netlist ≈ 2
 | `clk` | P3 | oscilador de 25 MHz |
 | `rst_n` | K18 | activo en bajo, con pull-up |
 | `led` | **L2** | LED de la placa; ver polaridad abajo |
-| `uart_tx` / `uart_rx` | D2 / E2 | 3,3 V, hacia un adaptador USB-serie |
+| `uart_tx` / `uart_rx` | J17 / H18 | UART del DAPLink de la extboard (`/dev/ttyACM0`), 115 200 8N1 |
 | Flash `CS#` | R2 | flash W25Q64 de la placa |
 | Flash `IO0..IO3` | W2, V2, Y2, W1 | MOSI, MISO, WP#, HOLD# |
 | Flash `SCK` | U3 (CCLK) | sin pin de usuario: sale por la primitiva `USRMCLK` |
@@ -73,6 +73,51 @@ La RAM es externa y se cablea a estos pines (3,3 V, tierra común). Los pines de
 La flash también guarda el bitstream del FPGA desde la dirección 0 (200–260 KB comprimido), así que el firmware se coloca en **`0x400000` (4 MiB)**. El envoltorio suma ese offset al vuelo (pone a 1 el bit 22 de la dirección del comando de lectura `0xEB`), por eso funciona igual con el RTL y con la netlist. Para la CPU el firmware sigue empezando en la dirección `0`. Se enlaza igual que antes (`test/firmware`, origen `0x0`).
 
 Si prefieres el firmware en la dirección `0` (bitstream solo por JTAG a SRAM), compila con `FW_OFFSET=0` y graba con `FW_OFFSET=0`.
+
+### Firmware ensamblador sin SPI RAM (`firmware/asm`)
+
+El bitstream de la FPGA se compila con `-DFEMTO_MINI_STACK`: la **RAM de pila** (`0x0003_0000`–`0x0003_007F`, 128 B) y la **mini RAM** (`0x0002_0000`) son internas, así que **no hace falta la SPI RAM**. Reglas que cumplen `calculator.S` y `hello_world_femto_UN.S`:
+
+- La instrucción de la dirección 0 no se ejecuta (la primera lectura tras el reset se pierde): el programa empieza con un `nop`.
+- La pila va en la RAM de pila: `sp = 0x0003_0080`. **No** usar `sp = 0x10030` (SPI RAM, no existe en esta configuración).
+- Las cadenas van en `.rodata` (flash, se leen con `lbu`); no hay `.data`/`.bss`, así que no se necesita copiar nada a la mini RAM.
+
+```bash
+make fpga-bit                                   # bitstream (QSPI + QE, sin FLASH_1BIT)
+make -C firmware/asm APP=calculator             # -> firmware/asm/calculator.bin
+make fpga-fw FW=firmware/asm/calculator.bin     # 1) grabar el firmware en 0x400000 y verificar
+make fpga-prog                                  # 2) DESPUES cargar el bitstream en SRAM
+# atajo: make -C firmware/asm APP=calculator run   (hace 1) y 2) en ese orden)
+# lo mismo con APP=hello_world_femto_UN o APP=blink
+```
+
+**Orden importante:** `openFPGALoader -f` (grabar la flash) borra la SRAM del FPGA y al terminar recarga la FPGA desde la flash (donde no está este diseño). Por eso `make fpga-prog` va **siempre después** de `make fpga-fw`; si lo haces al revés el diseño desaparece y no sale nada por la UART ni parpadea el LED.
+
+`calculator` pide tres caracteres (`3*4`, `8/2`), hace eco y escribe el resultado en 4 dígitos (`0012`, `0004`): `/` divide (entero, `x/0` da 65535) y cualquier otro operador multiplica. `blink` parpadea el LED y manda por la UART `1` (encendido) o `0` (apagado), cada uno con CR LF. `hello_world_femto_UN` repite `Hello World from femto UN`. `make fpga-bit` ya **no** define `-DFPGA_FLASH_1BIT`: `MappedSPIMultidrop` solo lee la flash con `0xEB` y con ese define la CPU no leía nada (`FLASH_1BIT=1` lo reactiva).
+
+### Diagnóstico si no sale nada por la UART
+
+`make fpga-prog FPGA_DEBUG=1` carga un bitstream que, además de la CPU, emite por la UART una **baliza propia** (independiente del firmware) cada ~335 ms:
+
+```
+D5 13000000 00A3
+```
+
+- `D<S>`: `S` = bit0 `init_done`, bit1 `init_fail` (QE no se pudo poner), bit2 ya se leyó el primer word de la flash. `D5` = todo bien.
+- `13000000`: primer word entregado por la flash (4 bytes en orden de la flash). Con el firmware de este repo es `13000000` (`nop` en la dirección 0). `FFFFFFFF` = la flash no responde por IO2/IO3 o se lee otra zona; `00000000` = entradas a 0.
+- `00A3`: número de lecturas de flash; si crece entre balizas, la CPU está ejecutando.
+- El LED parpadea lento hasta que se lee el primer word, y después sigue al bit LED de la CPU (rápido = QE falló).
+
+Interpretación:
+
+| Lo que ves | Significa |
+|---|---|
+| No llega ni la baliza | El pin `uart_tx` o la conexión no son los correctos: prueba `make fpga-prog FPGA_DEBUG=1 UART_SWAP=1` (intercambia J17/H18) |
+| Baliza con `D1`/`D3`, sin word | `D3`: QE no se pudo escribir. `D1` y word 0: la flash no entrega datos (¿firmware en `0x400000`? ¿IO2/IO3 sin conectar en tu placa?) |
+| Baliza con `D5 13000000` pero el programa no habla | La flash y la UART están bien; es el firmware o el RX/TX del programa |
+| `D5` con otro word | Hay otra cosa en `0x400000`: regraba el firmware (`fpga-fw`) **antes** de `fpga-prog` |
+
+Cada combinación se compila en su propio directorio (`build/fpga_rtl`, `_dbg`, `_swap`, `_dbg_swap`). `UART_SWAP=1` también sirve sin `FPGA_DEBUG` para el diseño normal.
 
 ### Arranque: bit QE de la flash
 

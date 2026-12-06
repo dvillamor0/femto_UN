@@ -12,7 +12,7 @@
 //   * Offset : la flash tambien guarda el bitstream del FPGA desde la direccion 0, asi que el
 //              firmware vive en 0x400000 (bit 22 forzado a 1 salvo -DFW_AT_ZERO).
 //
-// Defines:  FPGA_FLASH_1BIT, FW_AT_ZERO, LED_ACTIVE_HIGH, SIM.
+// Defines:  FPGA_FLASH_1BIT, FW_AT_ZERO, LED_ACTIVE_HIGH, FPGA_DEBUG, SIM.
 
 `default_nettype none
 
@@ -86,7 +86,6 @@ module top_fpga (
         .ena(1'b1), .clk(clk), .rst_n(cpu_rst_n)
     );
 
-    assign uart_tx = uo_out[7];
 
     // ------------------------------------------------------------------
     // Offset del firmware en la flash: bit 22 de la direccion
@@ -106,6 +105,85 @@ module top_fpga (
     wire force_a22 = init_done & ~soc_cs_f_n & (fall_cnt == 4'd9);
 `else
     wire force_a22 = init_done & ~soc_cs_f_n & (fall_cnt == 4'd8);
+`endif
+
+    // ------------------------------------------------------------------
+    // Diagnostico (-DFPGA_DEBUG, `make fpga-prog FPGA_DEBUG=1`): baliza por la UART generada
+    // en la propia FPGA, INDEPENDIENTE de la CPU y del firmware.  Cada ~335 ms envia
+    //     D<S> <WWWWWWWW> <CCCC>\r\n
+    //   S = bit0 init_done | bit1 init_fail | bit2 ya se leyo el 1er word de la flash
+    //   W = primer word de 32 bits que la flash entrego a la CPU (bytes en orden de la flash;
+    //       con el firmware de este repo debe ser 13000000 = nop en la direccion 0)
+    //   C = numero de lecturas de flash (CS# a 0) desde el arranque; si crece, la CPU ejecuta
+    // Si ves la baliza: el pin uart_tx y el baudio estan bien.  Si NO ves nada: prueba UART_SWAP=1.
+    // ------------------------------------------------------------------
+`ifdef FPGA_DEBUG
+    reg [5:0]  d_rc = 6'd0;          // flancos de subida de SCK en la lectura en curso
+    reg [31:0] d_fw = 32'd0;         // primer word entregado por la flash
+    reg        d_ok = 1'b0;
+    reg [15:0] d_cnt = 16'd0;        // lecturas de flash
+    reg        d_csp = 1'b1;
+    always @(posedge clk) begin
+        d_csp <= soc_cs_f_n;
+        if (d_csp & ~soc_cs_f_n) d_cnt <= d_cnt + 16'd1;
+        if (soc_cs_f_n) d_rc <= 6'd0;
+        else if (soc_sck & ~sck_prev) begin
+            if (d_rc != 6'd63) d_rc <= d_rc + 6'd1;
+`ifdef FPGA_FLASH_1BIT
+            // 0x03: 8 cmd + 24 dir = 32 flancos; luego 32 bits de dato en flash_in[1]
+            if (!d_ok && d_rc >= 6'd32 && d_rc <= 6'd63) begin
+                d_fw <= {d_fw[30:0], flash_in[1]};
+                if (d_rc == 6'd63) d_ok <= 1'b1;
+            end
+`else
+            // 0xEB: 8 cmd + 6 dir + 2 modo + 4 dummy = 20 flancos; luego 8 nibbles de dato
+            if (!d_ok && d_rc >= 6'd20 && d_rc <= 6'd27) begin
+                d_fw <= {d_fw[27:0], flash_in};
+                if (d_rc == 6'd27) d_ok <= 1'b1;
+            end
+`endif
+        end
+    end
+
+`ifdef SIM
+    localparam DBG_BITS = 17;        // simulacion: baliza cada ~5 ms
+`else
+    localparam DBG_BITS = 23;        // 2^23 ciclos = ~335 ms
+`endif
+    reg [DBG_BITS-1:0] d_t = 0;
+    always @(posedge clk) d_t <= d_t + 1'b1;
+    reg [4:0]  d_idx = 5'd18;        // >= 18: inactivo
+    reg        d_busy = 1'b0;
+    reg [7:0]  d_bc = 8'd0;
+    reg [3:0]  d_nb = 4'd0;
+    reg [9:0]  d_sh = 10'h3FF;
+    reg [3:0]  d_s;  reg [31:0] d_w;  reg [15:0] d_c;
+    wire [3:0] d_nib = (d_idx == 5'd1)  ? d_s :
+                       (d_idx <= 5'd10) ? d_w[4*(10 - d_idx) +: 4] :
+                                          d_c[4*(15 - d_idx) +: 4];
+    wire [7:0] d_hex = (d_nib < 4'd10) ? (8'h30 + d_nib) : (8'h37 + d_nib);
+    wire [7:0] d_ch  = (d_idx == 5'd0)  ? 8'h44 :                 // 'D'
+                       (d_idx == 5'd2 || d_idx == 5'd11) ? 8'h20 : // ' '
+                       (d_idx == 5'd16) ? 8'h0D :
+                       (d_idx == 5'd17) ? 8'h0A : d_hex;
+    always @(posedge clk) begin
+        if (d_t == 0 && d_idx >= 5'd18 && !d_busy) begin
+            d_idx <= 5'd0;
+            d_s <= {1'b0, d_ok, init_fail, init_done};
+            d_w <= d_fw;  d_c <= d_cnt;
+        end else if (d_idx < 5'd18 && !d_busy) begin
+            d_sh <= {1'b1, d_ch, 1'b0};  d_nb <= 4'd10;  d_bc <= 8'd0;
+            d_busy <= 1'b1;  d_idx <= d_idx + 5'd1;
+        end else if (d_busy) begin
+            if (d_bc == 8'd216) begin      // 25 MHz / 115200 = 217 ciclos por bit
+                d_bc <= 8'd0;  d_sh <= {1'b1, d_sh[9:1]};  d_nb <= d_nb - 4'd1;
+                if (d_nb == 4'd1) d_busy <= 1'b0;
+            end else d_bc <= d_bc + 8'd1;
+        end
+    end
+    assign uart_tx = uo_out[7] & d_sh[0];
+`else
+    assign uart_tx = uo_out[7];
 `endif
 
     // ------------------------------------------------------------------
@@ -153,7 +231,12 @@ module top_fpga (
     // ------------------------------------------------------------------
     reg [21:0] blink = 22'd0;
     always @(posedge clk) blink <= blink + 22'd1;
+`ifdef FPGA_DEBUG
+    // lento hasta que la flash entrega su primer word; despues sigue al bit LED de la CPU
+    wire led_on = init_fail ? blink[21] : (d_ok ? uo_out[6] : d_t[DBG_BITS-1]);
+`else
     wire led_on = init_fail ? blink[21] : uo_out[6];
+`endif
 `ifdef LED_ACTIVE_HIGH
     assign led = led_on;
 `else
