@@ -1,57 +1,49 @@
-# *************************************************
-# IMPORTANTE PARA PODER COMPILAR ESTE EJEMPLO:
-# En el archivo:litex/litex/soc/software/common.mak
-# cambiar de:
-# ifeq ($(LTO), 1)
-# COMMONFLAGS += -flto
-# endif
-# a:
-# COMMONFLAGS += -flto
-# *************************************************
-#OBJECTS =  bin_to_bcd.o mult.o div.o wait.o putchar.o getchar.o calculator.o #hello.o 
-#OBJECTS =  blink.o 
-OBJECTS =  uart_full_demo.o putchar.o
-#OBJECTS = test_ram_load.o
-#OBJECTS = test_load.o
-CROSS   = riscv64-elf
+# Toolchain RISC-V (auto-detecta riscv64-unknown-elf o riscv64-elf o riscv32-unknown-elf)
+CROSS   ?= $(shell which riscv64-unknown-elf-gcc >/dev/null 2>&1 && echo riscv64-unknown-elf || \
+             (which riscv64-elf-gcc >/dev/null 2>&1 && echo riscv64-elf || echo riscv32-unknown-elf))
+
 CC      = $(CROSS)-gcc
 AS      = $(CROSS)-as
 LD      = $(CROSS)-ld
 OBJCOPY = $(CROSS)-objcopy
 OBJDUMP = $(CROSS)-objdump
+
 AFLAGS  = -march=rv32i -mabi=ilp32
+LDFLAGS = -T bram.ld -m elf32lriscv -nostdlib -N
 
-all: firmware.hex
+# Subrutinas compartidas + programa principal (puedes cambiar APP desde consola: make APP=blink)
+APP     ?= calculator
+LIBS     = bin_to_bcd.o mult.o div.o wait.o putchar.o getchar.o
+OBJECTS  = $(APP).o $(LIBS)
 
-firmware.bin: firmware.elf
-	$(OBJCOPY) -O verilog $< firmware_flash.hex
-	$(OBJCOPY) -O ihex $< firmware_flash_intel.hex
+.PHONY: all clean flash run
+
+all: $(APP).bin $(APP).lst
+
+$(APP).bin: $(APP).elf
 	$(OBJCOPY) -O binary $< $@
 	chmod -x $@
-	python3 fix_hex.py firmware_flash.hex
-	dd if=/dev/zero bs=1M count=4 2>/dev/null | tr '\000' '\377' > firmware_full.bin
-	dd if=firmware.bin of=firmware_full.bin conv=notrunc bs=1 2>/dev/null
-#	sudo flashrom -p ch341a_spi -w firmware_full.bin
 
-firmware.elf: $(OBJECTS) 
-	$(LD) $(LDFLAGS) -T bram.ld  -m elf32lriscv -nostdlib -Map firmware.map -N -o $@ $(OBJECTS)
+$(APP).elf: $(OBJECTS) bram.ld
+	$(LD) $(LDFLAGS) -Map $(APP).map -o $@ $(OBJECTS)
 	chmod -x $@
-	
-firmware.hex: firmware.elf firmware.lst firmware.bin
-	../firmware_words_src/firmware_words firmware.elf -ram 16384 -max_addr 16384  -out firmware.hex
-	cp firmware.hex ../../
-	cp firmware_flash_65.hex ../../
 
-firmware.lst: firmware.elf
+$(APP).lst: $(APP).elf
 	$(OBJDUMP) -h -S $< > $@
 
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< 
+	$(CC) $(CFLAGS) -c $< -o $@
+
 %.o: %.S
 	$(AS) $(AFLAGS) -c $< -o $@
+
+# Atajo directo para grabar en la FPGA Colorlight i9 (offset 0x400000)
+flash: $(APP).bin
+	$(MAKE) -C ../.. fpga-fw FW=firmware/asm/$(APP).bin
+
+# Firmware + bitstream en el orden correcto (grabar la flash borra la SRAM del FPGA, el bitstream va al final)
+run: flash
+	$(MAKE) -C ../.. fpga-prog
+
 clean:
-	rm -rf  $(OBJECTS) *.elf *.bin .*~ *~ *.map *.d *.hex *.o *.lst
-.PHONY: clean
-
-
-#export PATH=$PATH:/home/carlos/Embedded/litex_work/learn-fpga/FemtoRV/FIRMWARE/TOOLCHAIN/riscv64-unknown-elf-gcc-8.3.0-2020.04.0-x86_64-linux-ubuntu14/bin/
+	rm -f *.o *.elf *.bin *.map *.lst *.hex

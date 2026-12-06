@@ -165,13 +165,23 @@ FPGA_BOARD   = colorlight-i9
 FPGA_CABLE  ?=
 FPGA_LOADER  = openFPGALoader -b $(FPGA_BOARD) $(if $(FPGA_CABLE),-c $(FPGA_CABLE))
 
+# Diagnostico (ver config/top_fpga.v):
+#   FPGA_DEBUG=1  baliza UART "D<S> <WORD> <CNT>" generada en la FPGA, independiente de la CPU
+#   UART_SWAP=1   intercambia los pines de uart_tx / uart_rx (J17 <-> H18)
+# Cada combinacion se compila en su propio directorio (build/fpga_rtl, _dbg, _swap, _dbg_swap)
+FPGA_DEBUG  ?= 0
+UART_SWAP   ?= 0
+RTL_DIR      = build/fpga_rtl$(if $(filter 1,$(FPGA_DEBUG)),_dbg)$(if $(filter 1,$(UART_SWAP)),_swap)
+RTL_LPF      = $(if $(filter 1,$(UART_SWAP)),$(RTL_DIR)/colorlight_i9_swap.lpf,$(FPGA_LPF))
+
 FW_OFFSET   ?= 0x400000
 LED_ACTIVE_HIGH ?= 0
 NETLIST     ?= tt_um_femto.v
 FW          ?= test/firmware/hello.bin
 
 FPGA_DEFS    = -DFEMTO_MINI_STACK $(if $(filter 0 0x0 0x00000000,$(FW_OFFSET)),-DFW_AT_ZERO) \
-               $(if $(filter 1,$(LED_ACTIVE_HIGH)),-DLED_ACTIVE_HIGH)
+               $(if $(filter 1,$(LED_ACTIVE_HIGH)),-DLED_ACTIVE_HIGH) \
+               $(if $(filter 1,$(FPGA_DEBUG)),-DFPGA_DEBUG)
 
 # Fuentes comunes del wrapper
 FPGA_WRAP    = config/top_fpga.v config/flash_qe_init.v
@@ -195,32 +205,38 @@ $(1)/$(FPGA_TOP).json: $(2) $(MAKEFILE_LIST)
 	yosys -q -l $(1)/yosys.log \
 		-p "read_verilog -sv $(FPGA_DEFS) $(3) $(2); synth_ecp5 $(4) -top $(FPGA_TOP) -json $$@"
 
-$(1)/$(FPGA_TOP).config: $(1)/$(FPGA_TOP).json $(FPGA_LPF)
+$(1)/$(FPGA_TOP).config: $(1)/$(FPGA_TOP).json $(5)
 	nextpnr-ecp5 $(FPGA_DEVICE) --freq $(FPGA_FREQ) $(FPGA_PNR_OPT) \
-		--json $$< --lpf $(FPGA_LPF) --textcfg $$@ --log $(1)/nextpnr.log
+		--json $$< --lpf $(5) --textcfg $$@ --log $(1)/nextpnr.log
 
 $(1)/$(FPGA_TOP).bit: $(1)/$(FPGA_TOP).config
 	ecppack --compress $$< $$@
 endef
 
-$(eval $(call FPGA_RULES,build/fpga_rtl,$(FPGA_SRC_RTL),,))
+# FLASH_1BIT=1 (por defecto en Colorlight i9 v7.2): WP#(IO2)/HOLD#(IO3) de la W25Q64 no llegan
+# al ECP5, asi que MappedSPIMultidrop lee la flash en modo SPI 1-bit (0x03). Con FLASH_1BIT=0 usa 0xEB (QSPI).
+FLASH_1BIT ?= 1
+$(RTL_DIR)/colorlight_i9_swap.lpf: $(FPGA_LPF)
+	@mkdir -p $(RTL_DIR)
+	sed -e 's/SITE "J17"/SITE "@@"/' -e 's/SITE "H18"/SITE "J17"/' -e 's/SITE "@@"/SITE "H18"/' $< > $@
+$(eval $(call FPGA_RULES,$(RTL_DIR),$(FPGA_SRC_RTL),$(if $(filter 1,$(FLASH_1BIT)),-DFPGA_FLASH_1BIT),,$(RTL_LPF)))
 # La netlist (puertas sky130) no cierra 25 MHz con el mapeo por defecto (21 MHz); con abc9 si (~25.7 MHz).
-$(eval $(call FPGA_RULES,build/fpga_gl,$(FPGA_SRC_GL),,-abc9))
+$(eval $(call FPGA_RULES,build/fpga_gl,$(FPGA_SRC_GL),,-abc9,$(FPGA_LPF)))
 
 # Los modelos de celdas se regeneran si cambia la netlist
 config/sky130_cells_fpga.v: $(NETLIST) tools/gen_sky130_cells.py
 	python3 tools/gen_sky130_cells.py $(NETLIST) > $@
 
-fpga-synth: build/fpga_rtl/$(FPGA_TOP).json
-fpga-pnr:   build/fpga_rtl/$(FPGA_TOP).config
-fpga-bit:   build/fpga_rtl/$(FPGA_TOP).bit
+fpga-synth: $(RTL_DIR)/$(FPGA_TOP).json
+fpga-pnr:   $(RTL_DIR)/$(FPGA_TOP).config
+fpga-bit:   $(RTL_DIR)/$(FPGA_TOP).bit
 fpga-bit-gl: build/fpga_gl/$(FPGA_TOP).bit
 
-fpga-prog: build/fpga_rtl/$(FPGA_TOP).bit
+fpga-prog: $(RTL_DIR)/$(FPGA_TOP).bit
 	$(FPGA_LOADER) $<
 fpga-prog-gl: build/fpga_gl/$(FPGA_TOP).bit
 	$(FPGA_LOADER) $<
-fpga-flash: build/fpga_rtl/$(FPGA_TOP).bit
+fpga-flash: $(RTL_DIR)/$(FPGA_TOP).bit
 	$(FPGA_LOADER) -f $<
 fpga-flash-gl: build/fpga_gl/$(FPGA_TOP).bit
 	$(FPGA_LOADER) -f $<
