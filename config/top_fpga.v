@@ -19,6 +19,7 @@
 module top_fpga (
     input  wire       clk,          // oscilador de 25 MHz (P3)
     input  wire       rst_n,        // pulsador / pin de reset, activo en bajo (K18)
+    input  wire       irq, 
 
     input  wire       uart_rx,
     output wire       uart_tx,
@@ -78,8 +79,8 @@ module top_fpga (
     wire       soc_cs_f_n   = uo_out[1];
     wire       soc_cs_r_n   = uo_out[2];
 
-    // ui_in[2] = RXD ; ui_in[3] = IRQ (sin usar)
-    wire [7:0] ui_in_w = {4'b0000, 1'b0, uart_rx, 2'b00};
+    // ui_in[2] = RXD ; ui_in[3] = IRQ
+    wire [7:0] ui_in_w = {4'b0000, irq, uart_rx, 2'b00};
 
     tt_um_femto u_soc (
         .ui_in(ui_in_w), .uo_out(uo_out), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
