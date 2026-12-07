@@ -1,3 +1,5 @@
+// LEGACY: ya NO se usa en el tapeout ni en las pruebas (sustituido por femto_regfile_latch.v, mismos ciclos).
+// Se conserva como referencia de la versión con la macro OpenRAM sky130_sram_32x32_1rw1r.
 // femto_regfile_sram.v
 // Banco de registros de FemtoRV32 (32 x 32 bits) sobre UNA macro OpenRAM
 // sky130_sram_32x32_1rw1r: puerto 0 lectura/escritura + puerto 1 solo lectura

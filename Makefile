@@ -179,18 +179,19 @@ LED_ACTIVE_HIGH ?= 0
 NETLIST     ?= tt_um_femto.v
 FW          ?= test/firmware/hello.bin
 
-FPGA_DEFS    = -DFEMTO_MINI_STACK $(if $(filter 0 0x0 0x00000000,$(FW_OFFSET)),-DFW_AT_ZERO) \
+FPGA_DEFS    = -DFEMTO_MINI_STACK -DFEMTO_RF_BRAM $(if $(filter 0 0x0 0x00000000,$(FW_OFFSET)),-DFW_AT_ZERO) \
                $(if $(filter 1,$(LED_ACTIVE_HIGH)),-DLED_ACTIVE_HIGH) \
                $(if $(filter 1,$(FPGA_DEBUG)),-DFPGA_DEBUG)
 
 # Fuentes comunes del wrapper
 FPGA_WRAP    = config/top_fpga.v config/flash_qe_init.v
 
-# RTL: el banco de registros usa la macro OpenRAM en ASIC; en FPGA se sustituye por un modelo
-# sintetizable con la misma interfaz (config/sky130_sram_32x32_1rw1r_fpga.v).
+# RTL: el banco de registros usa latches sky130 en ASIC; en FPGA se compila la variante de RAM de la Lattice
+# (-DFEMTO_RF_BRAM, mismos ciclos que la macro). Las macros mini RAM / RAM de pila se sustituyen por modelos sintetizables
+# con la misma interfaz (config/*_fpga.v).
 FPGA_RAM_FPGA = config/sky130_sram_32x32_1rw1r_fpga.v config/sky130_sram_miniram_32x32_fpga.v \
                 config/sky130_sram_stack_32x32_fpga.v
-FPGA_SRC_RTL = src/femto.v src/femtorv32_quark.v src/femto_regfile_sram.v \
+FPGA_SRC_RTL = src/femto.v src/femtorv32_quark.v src/femto_regfile_latch.v \
                src/femto_miniram.v src/femto_stackram.v $(FPGA_RAM_FPGA) src/perip_uart.v src/uart.v \
                src/MappedSPIMultidrop.v $(FPGA_WRAP)
 # NETLIST: celdas sky130 (modelos funcionales generados de la propia netlist) + la macro de la

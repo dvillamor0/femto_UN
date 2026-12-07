@@ -77,7 +77,7 @@ end
 always @(negedge reset) begin halted = 0; nft = 0; end
 
 task mem_clear; integer i; begin for (i = 0; i < MEM_SIZE; i = i + 1) mem[i] = 8'h00; pc = 0; pm_hi = 0; n_res = 0; end endtask
-task rf_zero; integer i; begin for (i = 0; i < 32; i = i + 1) uut.regfile.u_sram.mem[i] = 32'd0; end endtask
+task rf_zero; integer i; begin for (i = 0; i < 32; i = i + 1) uut.regfile.u_lat.mem[i] = 32'd0; end endtask
 function [31:0] rd32; input integer a; begin rd32 = {mem[a+3], mem[a+2], mem[a+1], mem[a]}; end endfunction
 task wr32; input integer a; input [31:0] v; begin mem[a] = v[7:0]; mem[a+1] = v[15:8]; mem[a+2] = v[23:16]; mem[a+3] = v[31:24]; end endtask
 task tb_init; begin mem_clear; rf_zero; rbusy_max = 0; wbusy_max = 0; halted = 0; nft = 0; n_err = 0; nexp = 0; exp_n = 0; nsub = 1; halt_addr = 32'hFFFFFFFF; end endtask

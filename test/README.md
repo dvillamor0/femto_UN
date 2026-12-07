@@ -27,7 +27,7 @@ make report | clean
 | Verilog (`tb/`, `*/tb_*.v`) | cocotb (`*/test_*.py`) |
 |---|---|
 | DUT, flash `spiflash` (PicoSoC), SPI RAM `spiram_model`, `uart_mon` (PicoSoC), `spi_bus_mon` | `clk`, `resetn`/`reset`, `RXD`, `irq` |
-| Arma el programa de cada prueba (rvasm.vh, fw.vh) y calcula la referencia (ALU, saltos, ISS) | Arranca la CPU, espera el halt, lee registros (`regfile.u_sram.mem`), TXD/LEDS, memorias y transacciones SPI |
+| Arma el programa de cada prueba (rvasm.vh, fw.vh) y calcula la referencia (ALU, saltos, ISS) | Arranca la CPU, espera el halt, lee registros (`regfile.u_lat.mem`), TXD/LEDS, memorias y transacciones SPI |
 | Publica expectativas: `halt_addr`, `exp_idx/exp_val`, `ram_a/ram_v`, `info[]`, `iss_*` | Compara y hace `assert` |
 
 Protocolo: cocotb escribe `tc` (nº de prueba) y `sub` (caso) y da un pulso a `build`; ver `tb/soc_bench.vh`.

@@ -1,5 +1,5 @@
 // OpenRAM SRAM model
-// Words: 16
+// Words: 32
 // Word size: 32
 // Write size: 8
 
@@ -14,7 +14,7 @@ module sky130_sram_miniram_32x32(
 
   parameter NUM_WMASKS = 4 ;
   parameter DATA_WIDTH = 33 ;
-  parameter ADDR_WIDTH = 4 ;
+  parameter ADDR_WIDTH = 5 ;
   parameter RAM_DEPTH = 1 << ADDR_WIDTH;
   // FIXME: This delay is arbitrary.
   parameter DELAY = 3 ;

@@ -10,7 +10,7 @@ SoC RISC-V (FemtoRV32 *Quark*, RV32I) para [Tiny Tapeout](https://tinytapeout.co
 |---|---|
 | `0x0000_0000` – `0x0000_FFFF` | Flash QSPI (código) |
 | `0x0001_0000` – `0x0001_FFFF` | RAM SPI (solo `lw`/`sw` alineados) |
-| `0x0002_0000` – `0x0002_007F` | Mini RAM de 128 B (solo con `FEMTO_MINI_STACK`: pruebas y FPGA; **no** está en el *tapeout*) |
+| `0x0002_0000` – `0x0002_007F` | Mini RAM de 128 B (macro OpenRAM; incluida en el *tapeout* 6x2, se quita con `-DFEMTO_NO_MINI_STACK`) |
 | `0x0003_0000` – `0x0003_007F` | RAM de pila de 128 B (ídem) |
 | `0x0040_0000` | UART (`+0x08` datos, `+0x10` estado/control, bit 2 = LED) |
 
@@ -76,7 +76,7 @@ Si prefieres el firmware en la dirección `0` (bitstream solo por JTAG a SRAM), 
 
 ### Firmware ensamblador sin SPI RAM (`firmware/asm`)
 
-El bitstream de la FPGA se compila con `-DFEMTO_MINI_STACK`: la **RAM de pila** (`0x0003_0000`–`0x0003_007F`, 128 B) y la **mini RAM** (`0x0002_0000`) son internas, así que **no hace falta la SPI RAM**. Reglas que cumplen `calculator.S` y `hello_world_femto_UN.S`:
+El bitstream de la FPGA se compila con `-DFEMTO_MINI_STACK -DFEMTO_RF_BRAM`: la **RAM de pila** (`0x0003_0000`–`0x0003_007F`, 128 B) y la **mini RAM** (`0x0002_0000`) son internas, así que **no hace falta la SPI RAM**. Reglas que cumplen `calculator.S` y `hello_world_femto_UN.S`:
 
 - La instrucción de la dirección 0 no se ejecuta (la primera lectura tras el reset se pierde): el programa empieza con un `nop`.
 - La pila va en la RAM de pila: `sp = 0x0003_0080`. **No** usar `sp = 0x10030` (SPI RAM, no existe en esta configuración).
@@ -166,7 +166,7 @@ El RTL de `src/` usa 115 200 baudios (217 ciclos por bit a 25 MHz). El `tt_um_fe
 | Ruta | Contenido |
 |---|---|
 | `src/` | RTL del diseño |
-| `src/` (RAMs) | `femto_regfile_sram.v` (banco de registros), `femto_miniram.v` y `femto_stackram.v` (opcionales, `FEMTO_MINI_STACK`) |
+| `src/` (memorias) | `femto_regfile_latch.v` (banco de registros de latches sky130, 31 palabras, un solo árbol de lectura), `femto_miniram.v` y `femto_stackram.v` (macros OpenRAM 1RW). `femto_regfile_sram.v` (macro 1rw1r) queda como referencia y ya no se usa en el *tapeout* |
 | `open_ram/` | Configuraciones de OpenRAM y macros generadas (`.v`, `.lef`, `.gds`, `.lib`) en `open_ram/macros/` |
 | `test/` | Suite cocotb + banco Verilog (`test/tb/`), niveles `unit`, `integration`, `functional`, `e2e`, `acceptance`, y firmware de ejemplo |
 | `config/` | Envoltorio, pines, arranque de la flash y modelos de celdas para la FPGA Colorlight i9 |
@@ -177,7 +177,9 @@ Diseño: [Bus SPI multidrop](https://dvillamor0.github.io/femto_UN/development/s
 
 ## Estado
 
-En la FPGA el firmware vive en la flash en `0x400000` (ver sección anterior). La RAM SPI no admite accesos de byte ni media palabra. El banco de registros es una macro OpenRAM `sky130_sram_32x32_1rw1r` (en el *tapeout*); la mini RAM y la RAM de pila solo existen en pruebas y FPGA.
+En la FPGA el firmware vive en la flash en `0x400000` (ver sección anterior). La RAM SPI no admite accesos de byte ni media palabra. El *tapeout* es de **6x2** teselas (die 1030,40 × 225,76 µm): el banco de registros es de **latches sky130** (`femto_regfile_latch.v`; mismos ciclos que la macro 1rw1r anterior: dirección en `WAIT_INSTR`, datos en `READ_REGS`) y la mini RAM y la RAM de pila son dos macros OpenRAM 1RW de 310,68 × 160,5 µm colocadas junto al borde superior del core. En la FPGA el banco usa la RAM de la Lattice (`-DFEMTO_RF_BRAM`, igual que antes con la macro).
+
+Variantes del banco de registros (`src/femto_regfile_latch.v`): por defecto celdas `sky130_fd_sc_hd__dlclkp_1` + `dlxtp_1` instanciadas (silicio); `-DFEMTO_RF_LATCH_BEHAV` el mismo circuito en RTL comportamental (pruebas); `-DFEMTO_RF_BRAM` RAM de la ECP5 (FPGA, ≈2.000 LUT y 4 EBR en total); `-DFEMTO_RF_FLOP` flip-flops (referencia, ≈7.200 LUT). Síntesis con Yosys + sky130_fd_sc_hd tt: banco ≈ 26.000 µm² (992 latches, 31 compuertas de reloj), diseño completo ≈ 50.900 µm² de celdas estándar, sin contar las macros.
 
 **Suite de pruebas:** en la última ejecución completa pasaron 157 de 164. Los 7 fallos conocidos son el defecto DEF-S3 (6 pruebas) y `REQ-05a`, que mide la UART con un reloj de 24 MHz. Detalles en [Limitaciones conocidas](https://dvillamor0.github.io/femto_UN/development/limitaciones/) y [Verificación](https://dvillamor0.github.io/femto_UN/development/verificacion/).
 

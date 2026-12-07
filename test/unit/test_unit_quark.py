@@ -82,7 +82,7 @@ def rd32(dut, a):
 
 
 def rf(dut, i):
-    s = str(dut.uut.regfile.u_sram.mem[i].value)[-32:]
+    s = str(dut.uut.regfile.u_lat.mem[i].value)[-32:]
     return int(s, 2) if set(s) <= {"0", "1"} else None
 
 

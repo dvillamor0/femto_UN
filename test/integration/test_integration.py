@@ -47,7 +47,7 @@ async def boot(dut, seed=1, hold=12, clk_ns=CLK_NS, rand_regs=True):
     rng = random.Random(seed)
     if rand_regs:
         for i in range(32):
-            dut.uut.CPU.regfile.u_sram.mem[i].value = rng.getrandbits(32)
+            dut.uut.CPU.regfile.u_lat.mem[i].value = rng.getrandbits(32)
     await ClockCycles(dut.clk, hold)
     await FallingEdge(dut.clk)
     dut.resetn.value = 1
@@ -56,7 +56,7 @@ async def boot(dut, seed=1, hold=12, clk_ns=CLK_NS, rand_regs=True):
 def reg(dut, i):
     if i == 0:
         return 0
-    s = str(dut.uut.CPU.regfile.u_sram.mem[i].value)[-32:]
+    s = str(dut.uut.CPU.regfile.u_lat.mem[i].value)[-32:]
     return int(s, 2) if set(s) <= {"0", "1"} else None
 
 

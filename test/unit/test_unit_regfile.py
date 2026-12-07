@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-Pruebas cocotb del banco de registros sobre SRAM 1RW1R (src/femto_regfile_sram.v +
-modelo de la macro sky130_sram_32x32_1rw1r). Comprueba datos, direcciones (grupos
+Pruebas cocotb del banco de registros con latches (src/femto_regfile_latch.v; también la variante
+de celdas sky130 y la de flops, ver Makefile). Comprueba datos, direcciones (grupos
 0-15 / 16-31), independencia entre registros y el protocolo de latencia del núcleo:
 
-    ciclo N   : rd_en=1, rd_addr1 = A, rd_addr2 = B   (la macro muestrea A y B en el
+    ciclo N   : rd_en=1, rd_addr1 = A, rd_addr2 = B   (el banco muestrea A y B en el
                                                         flanco que cierra N)
     ciclo N+1 : rd_en=0                               (en el flanco que cierra N+1 se
                                                         capturan rd_data1 y rd_data2)
@@ -114,11 +114,72 @@ async def test_overwrite(dut):
 
 
 @cocotb.test()
-async def test_data_valid_only_in_capture_cycle(dut):
-    """Documenta la latencia: fuera del ciclo de captura la salida de la macro no es valida (X)."""
+async def test_data_valid_in_capture_cycle(dut):
+    """Latencia: los dos operandos son validos (sin X) durante TODO el ciclo de captura N+1."""
     await start(dut)
     await rf_write(dut, 3, 0xCAFEF00D)
-    await rf_read2(dut, 3, 3)
-    await Timer(3, unit="ns")       # > T_HOLD del modelo OpenRAM tras el flanco de subida
-    assert "x" in str(dut.rd_data1.value).lower() and "x" in str(dut.rd_data2.value).lower(), \
-        "las salidas deberian ser X sin lectura en curso"
+    await FallingEdge(dut.clk)
+    dut.wr_en.value = 0
+    dut.rd_en.value = 1
+    dut.rd_addr1.value = 3
+    dut.rd_addr2.value = 3
+    await FallingEdge(dut.clk)
+    dut.rd_en.value = 0
+    await RisingEdge(dut.clk)                 # empieza N+1
+    await Timer(3, unit="ns")
+    assert to_int(dut.rd_data1.value) == 0xCAFEF00D and to_int(dut.rd_data2.value) == 0xCAFEF00D
+    await FallingEdge(dut.clk)                # mitad de N+1: siguen validos
+    assert to_int(dut.rd_data1.value) == 0xCAFEF00D and to_int(dut.rd_data2.value) == 0xCAFEF00D
+
+
+@cocotb.test()
+async def test_read_right_after_write(dut):
+    """Lectura en el ciclo inmediatamente posterior a la escritura (sin hueco): ve el dato nuevo."""
+    await start(dut)
+    await rf_write(dut, 7, 0x01010101)
+    await rf_write(dut, 8, 0x02020202)
+    await FallingEdge(dut.clk)
+    dut.rd_en.value = 0
+    dut.wr_en.value = 1                      # ciclo N: escribe x9
+    dut.wr_addr.value = 9
+    dut.wr_data.value = 0x99999999
+    await FallingEdge(dut.clk)               # mitad de N+1: la palabra se acaba de cerrar
+    dut.wr_en.value = 0
+    dut.rd_en.value = 1                      # lectura pegada a la escritura
+    dut.rd_addr1.value = 9
+    dut.rd_addr2.value = 7
+    await FallingEdge(dut.clk)
+    dut.rd_en.value = 0
+    await RisingEdge(dut.clk)
+    assert to_int(dut.rd_data1.value) == 0x99999999 and to_int(dut.rd_data2.value) == 0x01010101
+
+
+@cocotb.test()
+async def test_x0_reads_zero(dut):
+    """x0 no se almacena: aunque se intente escribir, se lee 0 y no corrompe a los vecinos."""
+    await start(dut)
+    await rf_write(dut, 1, 0x11111111)
+    await rf_write(dut, 0, 0xFFFFFFFF)
+    da, db = await rf_read2(dut, 0, 1)
+    assert to_int(da) == 0 and to_int(db) == 0x11111111
+    da, db = await rf_read2(dut, 1, 0)
+    assert to_int(da) == 0x11111111 and to_int(db) == 0
+
+
+@cocotb.test()
+async def test_rs1_holds_while_rs2_is_read(dut):
+    """Un solo arbol de lectura: rs1 se guarda y no cambia aunque rs2 se lea en el ciclo siguiente."""
+    await start(dut)
+    await rf_write(dut, 20, 0xA0A0A0A0)
+    await rf_write(dut, 21, 0xB1B1B1B1)
+    await FallingEdge(dut.clk)
+    dut.wr_en.value = 0
+    dut.rd_en.value = 1
+    dut.rd_addr1.value = 20
+    dut.rd_addr2.value = 21
+    await FallingEdge(dut.clk)
+    dut.rd_en.value = 0
+    dut.rd_addr1.value = 5                    # las direcciones ya no importan tras el muestreo
+    dut.rd_addr2.value = 6
+    await RisingEdge(dut.clk)
+    assert to_int(dut.rd_data1.value) == 0xA0A0A0A0 and to_int(dut.rd_data2.value) == 0xB1B1B1B1

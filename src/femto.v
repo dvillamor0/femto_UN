@@ -1,4 +1,11 @@
 /* verilator lint_off SYNCASYNCNET */
+// Mini RAM y RAM de pila incluidas por defecto (tapeout 6x2). -DFEMTO_NO_MINI_STACK las quita (variante 4x2 con SPI RAM).
+`ifndef FEMTO_NO_MINI_STACK
+`ifndef FEMTO_MINI_STACK
+`define FEMTO_MINI_STACK
+`endif
+`endif
+
 module tt_um_femto(
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
@@ -44,7 +51,8 @@ module tt_um_femto(
 /* verilator lint_on UNDRIVEN */
 endmodule
 
-// FEMTO_MINI_STACK: añade la mini RAM (0x0002_0000) y la RAM de pila (0x0003_0000), macros OpenRAM de 128 B.
+// FEMTO_MINI_STACK (ACTIVO POR DEFECTO; FEMTO_NO_MINI_STACK lo desactiva): añade la mini RAM (0x0002_0000) y la RAM
+// de pila (0x0003_0000), macros OpenRAM de 128 B. Con el tapeout 6x2 van en el chip junto al banco de registros de latches.
 // NO se define en el tapeout (4x2: solo caben la macro del banco de registros y la lógica); sí en tests y FPGA.
 module femto (
    input 	     clk,    // system clock 
