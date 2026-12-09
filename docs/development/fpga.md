@@ -71,6 +71,8 @@ Según `config/colorlight_i9.lpf`, todos en LVCMOS33:
 
 Los *pull-up* de `spi_io[2]` y `spi_io[3]` mantienen WP# y HOLD# inactivos cuando la FPGA no maneja esas líneas.
 
+![imagen optenida de https://github.com/wuxx/Colorlight-FPGA-Projects](https://raw.githubusercontent.com/wuxx/Colorlight-FPGA-Projects/refs/heads/master/doc/i5-extboard-pinout.png)
+
 ## El lazo combinacional {#lazo}
 
 El RTL contiene un **lazo combinacional** entre `MappedSPIMultidrop` y la CPU (`writeBack` y `aluWr`). Sin ayuda, `nextpnr` aborta el análisis de tiempos.
