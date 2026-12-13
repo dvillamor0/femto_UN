@@ -136,7 +136,7 @@ def check_exp(dut, label=""):
     assert not bad, f"{label}: {len(bad)} incorrectos: " + "; ".join(bad[:6])
 
 ISA_GROUPS = ["ALU reg-reg", "ALU inmediato", "Desplazamientos", "Branches", "JAL/JALR", "LUI/AUIPC", "Loads (flash)",
-              "SW/LW (RAM)", "SB/SH (RAM)", "LB/LH/LBU/LHU (RAM)"]
+              "SW/LW (SPI/mini/pila)", "SB/SH (miniram)", "LB/LH/LBU/LHU (miniram)"]
 
 
 async def reset_pulse(dut, n=12):

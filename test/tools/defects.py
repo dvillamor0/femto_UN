@@ -67,9 +67,11 @@ TEST_DEFECTS = {
         "test_i05_cpu_spiram_full_32bit_words": ["DEF-S2"], "test_i06_cpu_spiram_byte_halfword_access": ["DEF-S3"],
     },
     "functional": {"test_f10_ram_subword_store_load": ["DEF-S3"]},
-    "e2e": {"test_e06_isa_selftest": ["DEF-S3"]},
+    # El autotest ISA ya no hace SB/SH/LB/LH/LBU/LHU en la SPI RAM (por diseño del SPI solo soporta palabras): esos grupos van sobre la miniram.
+    # DEF-S3 queda cubierto por integration/functional (i06, f10).
+    "e2e": {"test_e06_isa_selftest": []},
     "acceptance": {
-        "test_req02_isa_selftest_all_groups_pass": ["DEF-S3"], "test_req03_spiram_32bit_data_integrity": ["DEF-S2"],
+        "test_req02_isa_selftest_all_groups_pass": [], "test_req03_spiram_32bit_data_integrity": ["DEF-S2"],
         "test_req05b_uart_tx_baud_at_27mhz": ["DEF-U1"], "test_req06b_uart_rx_back_to_back": ["DEF-U2"],
         "test_req06c_uart_rx_from_pc_27mhz": ["DEF-U1"],
         "test_req08_commercial_spi_memories": ["DEF-F1", "DEF-F2"],

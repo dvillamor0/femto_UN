@@ -2,6 +2,7 @@
 // fw.vh -- rutinas de firmware (ensamblador rvasm.vh) para pruebas a nivel SoC (equivale a fw.py/soc.py).
 // Convencion: x28 = UART_BASE, x29/x30 = temporales, x27 = caracter.
 localparam FLASH_DATA = 32'h3000;
+localparam MINI_BASE = 32'h20000, STACK_TOP = 32'h30080;   // miniram (128 B ventana, 16 palabras reales) y stackram (128 B)
 task fw_crt0; integer r; begin for (r = 1; r < 32; r = r + 1) emit(rv_I(ADDI, r, 5'd0, 0)); emit_li(5'd2, RAM_TOP - 4); end endtask
 task fw_uart_init; begin emit_li(5'd28, UART_BASE); end endtask
 task fw_prologue; input full; begin if (full) fw_crt0; else emit_li(5'd2, 32'h1FFFC); fw_uart_init; end endtask
@@ -77,7 +78,7 @@ task fw_chk; input [4:0] rd; input [31:0] expv; input integer g;     // si rd !=
     begin emit_li(4, expv); emit(rv_B(BEQ, rd, 4, 8)); emit(rv_I(ORI, 31, 31, 1 << g)); end
 endtask
 reg [7:0] isa_fd [0:11];
-task fw_isa_selftest; integer op, kk, s, j, off, sz, au, au2; reg [31:0] av, bv, raw; reg [63:0] pr; integer imm; begin
+task fw_isa_selftest; integer op, kk, s, j, off, sz, au, au2; reg [31:0] av, bv, raw, wv; reg [63:0] pr; integer imm; begin
     new_prog; fw_crt0; fw_uart_init; emit(rv_I(ADDI, 31, 0, 0));
     {isa_fd[11],isa_fd[10],isa_fd[9],isa_fd[8],isa_fd[7],isa_fd[6],isa_fd[5],isa_fd[4],isa_fd[3],isa_fd[2],isa_fd[1],isa_fd[0]} =
         {8'h92,8'h34,8'h56,8'h78,8'hCA,8'hFE,8'h00,8'h80,8'h7F,8'hFF,8'h82,8'h01};
@@ -122,25 +123,55 @@ task fw_isa_selftest; integer op, kk, s, j, off, sz, au, au2; reg [31:0] av, bv,
             fw_chk(3, (op == LB || op == LH) ? sext32(raw, 8 * sz) : raw, 6);
         end
     end
-    // G7 SW/LW en SPI RAM (32 bits)
-    emit_li(1, 32'h10000);
-    for (kk = 0; kk < 4; kk = kk + 1) begin
-        case (kk) 0: av = 32'h12345678; 1: av = 32'h7FFFFFFF; 2: av = 32'h80000001; default: av = 32'h55555555; endcase
-        emit_li(2, av); emit(rv_S(SW, 2, 1, 4 * kk));
+    // G7 SW/LW: SPI RAM (RAM principal), miniram y pila (push/pop). Solo palabras: en la SPI RAM no hay SB/SH/LB/LH por diseño del SPI.
+    for (s = 0; s < 2; s = s + 1) begin                      // s=0: SPI RAM (0x10000), s=1: miniram (0x20000)
+        emit_li(1, (s == 0) ? 32'h10000 : MINI_BASE);
+        for (kk = 0; kk < 4; kk = kk + 1) begin
+            case (kk) 0: av = 32'h12345678; 1: av = 32'h7FFFFFFF; 2: av = 32'h80000001; default: av = 32'h55555555; endcase
+            emit_li(2, av); emit(rv_S(SW, 2, 1, 4 * kk));
+        end
+        for (kk = 0; kk < 4; kk = kk + 1) begin
+            case (kk) 0: av = 32'h12345678; 1: av = 32'h7FFFFFFF; 2: av = 32'h80000001; default: av = 32'h55555555; endcase
+            emit(rv_L(LW, 3, 1, 4 * kk)); fw_chk(3, av, 7);
+        end
     end
+    // pila (stackram 0x30000, 128 B): push = ADDI sp,sp,-4 + SW ; pop = LW + ADDI sp,sp,4 (orden LIFO, sp se verifica en cada paso)
+    emit_li(2, STACK_TOP);
     for (kk = 0; kk < 4; kk = kk + 1) begin
-        case (kk) 0: av = 32'h12345678; 1: av = 32'h7FFFFFFF; 2: av = 32'h80000001; default: av = 32'h55555555; endcase
-        emit(rv_L(LW, 3, 1, 4 * kk)); fw_chk(3, av, 7);
+        case (kk) 0: av = 32'h12345678; 1: av = 32'h7FFFFFFF; 2: av = 32'h80000001; default: av = 32'hA5A5A5A5; endcase
+        emit_li(6, av); emit(rv_I(ADDI, 2, 2, -4)); emit(rv_S(SW, 6, 2, 0));
     end
-    // G8 SB / SH en SPI RAM
-    emit_li(1, 32'h10100); emit_li(2, 32'h11223344); emit(rv_S(SW, 2, 1, 0)); emit_li(2, 32'h7F); emit(rv_S(SB, 2, 1, 3));
-    emit(rv_L(LW, 3, 1, 0)); fw_chk(3, 32'h7F223344, 8);
-    emit_li(2, 32'h5566); emit(rv_S(SH, 2, 1, 0)); emit(rv_L(LW, 3, 1, 0)); fw_chk(3, 32'h7F225566, 8);
-    // G9 LB / LBU / LH / LHU en SPI RAM
-    emit_li(1, 32'h10200); emit_li(2, 32'h40FF7F81); emit(rv_S(SW, 2, 1, 0));
-    emit(rv_L(LBU, 3, 1, 0)); fw_chk(3, 32'h81, 9);       emit(rv_L(LB, 3, 1, 0));  fw_chk(3, 32'hFFFFFF81, 9);
-    emit(rv_L(LBU, 3, 1, 1)); fw_chk(3, 32'h7F, 9);       emit(rv_L(LHU, 3, 1, 0)); fw_chk(3, 32'h7F81, 9);
-    emit(rv_L(LH, 3, 1, 0));  fw_chk(3, 32'h7F81, 9);     emit(rv_L(LBU, 3, 1, 3)); fw_chk(3, 32'h40, 9);
+    fw_chk(2, STACK_TOP - 16, 7);
+    for (kk = 3; kk >= 0; kk = kk - 1) begin
+        case (kk) 0: av = 32'h12345678; 1: av = 32'h7FFFFFFF; 2: av = 32'h80000001; default: av = 32'hA5A5A5A5; endcase
+        emit(rv_L(LW, 3, 2, 0)); fw_chk(3, av, 7); emit(rv_I(ADDI, 2, 2, 4));
+    end
+    fw_chk(2, STACK_TOP, 7);
+    // G8 SB / SH en miniram: solo cambia el byte/halfword escrito (el resto de bits de rs2 se ignora)
+    emit_li(1, MINI_BASE + 32'h10); emit_li(2, 32'h11223344); emit(rv_S(SW, 2, 1, 0)); wv = 32'h11223344;
+    for (kk = 0; kk < 4; kk = kk + 1) begin
+        case (kk) 0: raw = 32'hFFFFFFA1; 1: raw = 32'h123456B2; 2: raw = 32'h000000C3; default: raw = 32'h89ABCDD4; endcase
+        emit_li(2, raw); emit(rv_S(SB, 2, 1, kk)); emit(rv_L(LW, 3, 1, 0));
+        wv = (wv & ~(32'hFF << (8 * kk))) | ((raw & 32'hFF) << (8 * kk)); fw_chk(3, wv, 8);
+    end
+    emit_li(2, 32'h11223344); emit(rv_S(SW, 2, 1, 0)); wv = 32'h11223344;
+    for (kk = 0; kk < 2; kk = kk + 1) begin
+        raw = (kk == 0) ? 32'hDEAD8765 : 32'h0000FEDC;
+        emit_li(2, raw); emit(rv_S(SH, 2, 1, 2 * kk)); emit(rv_L(LW, 3, 1, 0));
+        wv = (wv & ~(32'hFFFF << (16 * kk))) | ((raw & 32'hFFFF) << (16 * kk)); fw_chk(3, wv, 8);
+    end
+    // G9 LB / LBU / LH / LHU en miniram (todos los carriles de byte y de halfword, con y sin extension de signo)
+    emit_li(1, MINI_BASE + 32'h20); emit_li(2, 32'h80FF7F81); emit(rv_S(SW, 2, 1, 0)); wv = 32'h80FF7F81;
+    for (kk = 0; kk < 4; kk = kk + 1) begin
+        raw = (wv >> (8 * kk)) & 32'hFF;
+        emit(rv_L(LBU, 3, 1, kk)); fw_chk(3, raw, 9);
+        emit(rv_L(LB, 3, 1, kk));  fw_chk(3, sext32(raw, 8), 9);
+    end
+    for (kk = 0; kk < 2; kk = kk + 1) begin
+        raw = (wv >> (16 * kk)) & 32'hFFFF;
+        emit(rv_L(LHU, 3, 1, 2 * kk)); fw_chk(3, raw, 9);
+        emit(rv_L(LH, 3, 1, 2 * kk));  fw_chk(3, sext32(raw, 16), 9);
+    end
     // informe por UART
     fw_char("I"); fw_char("S"); fw_char("A"); fw_char(" ");
     for (kk = 0; kk < 10; kk = kk + 1) begin
@@ -150,6 +181,6 @@ task fw_isa_selftest; integer op, kk, s, j, off, sz, au, au2; reg [31:0] av, bv,
 end endtask
 function [8*24-1:0] isa_group_name; input integer g;
     begin case (g) 0: isa_group_name = "ALU reg-reg"; 1: isa_group_name = "ALU inmediato"; 2: isa_group_name = "Desplazamientos"; 3: isa_group_name = "Branches";
-        4: isa_group_name = "JAL/JALR"; 5: isa_group_name = "LUI/AUIPC"; 6: isa_group_name = "Loads (flash)"; 7: isa_group_name = "SW/LW (RAM)";
-        8: isa_group_name = "SB/SH (RAM)"; default: isa_group_name = "LB/LH/LBU/LHU (RAM)"; endcase end
+        4: isa_group_name = "JAL/JALR"; 5: isa_group_name = "LUI/AUIPC"; 6: isa_group_name = "Loads (flash)"; 7: isa_group_name = "SW/LW (SPI/mini/pila)";
+        8: isa_group_name = "SB/SH (miniram)"; default: isa_group_name = "LB/LH/LBU/LHU (miniram)"; endcase end
 endfunction

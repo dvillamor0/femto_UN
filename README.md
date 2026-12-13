@@ -68,6 +68,8 @@ La RAM es externa y se cablea a estos pines (3,3 V, tierra común). Los pines de
 
 **LED en L2:** por defecto se enciende con nivel bajo. Si en tu placa lo hace al revés, compila con `make fpga-bit LED_ACTIVE_HIGH=1` (y `fpga-bit-gl`). El LED sigue el bit 2 del registro de control de la UART (`0x0040_0010`) y **parpadea rápido** si no se pudo habilitar el modo Quad de la flash (ver abajo).
 
+![imagen optenida de https://github.com/wuxx/Colorlight-FPGA-Projects](https://raw.githubusercontent.com/wuxx/Colorlight-FPGA-Projects/refs/heads/master/doc/i5-extboard-pinout.png)
+
 ### Dónde vive el firmware en la flash
 
 La flash también guarda el bitstream del FPGA desde la dirección 0 (200–260 KB comprimido), así que el firmware se coloca en **`0x400000` (4 MiB)**. El envoltorio suma ese offset al vuelo (pone a 1 el bit 22 de la dirección del comando de lectura `0xEB`), por eso funciona igual con el RTL y con la netlist. Para la CPU el firmware sigue empezando en la dirección `0`. Se enlaza igual que antes (`test/firmware`, origen `0x0`).
