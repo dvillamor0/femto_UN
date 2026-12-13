@@ -6,7 +6,8 @@ Cada prueba verifica un REQUISITO (REQ-xx) con un criterio de aceptación cuanti
 Reloj de placa de referencia: 25 MHz.
 
   REQ-01  Arranque: tras liberar reset el chip debe imprimir su banner.
-  REQ-02  ISA: el autotest de RV32I debe reportar PASS en los 10 grupos de instrucciones.
+  REQ-02  ISA: el autotest de RV32I debe reportar PASS en los 10 grupos de instrucciones
+          (SW/LW en SPI RAM, miniram y pila con push/pop; SB/SH/LB/LH/LBU/LHU en miniram: la SPI RAM solo accede por palabras).
   REQ-03  Memoria de datos: 32 bits íntegros en la SPI RAM (palabras con cualquier valor).
   REQ-04  Velocidad de CPU: >= 100 kIPS a 24 MHz (ciclos/instrucción <= 240).
   REQ-05  UART TX: 115200 baud ±3 % con el reloj de placa.
@@ -146,7 +147,7 @@ def check_exp(dut, label=""):
 
 F_BOARD = 24_000_000
 ISA_GROUPS = ["ALU reg-reg", "ALU inmediato", "Desplazamientos", "Branches", "JAL/JALR", "LUI/AUIPC", "Loads (flash)",
-              "SW/LW (RAM)", "SB/SH (RAM)", "LB/LH/LBU/LHU (RAM)"]
+              "SW/LW (SPI/mini/pila)", "SB/SH (miniram)", "LB/LH/LBU/LHU (miniram)"]
 
 
 def hex_after_eq(text):
