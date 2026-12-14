@@ -12,13 +12,13 @@
 <text x="34" y="64" font-size="12.5" font-weight="700" fill="#1b211e" text-anchor="start">unit-quark</text>
 <text x="200" y="64" font-size="12.5" font-weight="700" fill="#b24d17" text-anchor="start">29</text>
 <text x="270" y="64" font-size="11" font-weight="400" fill="#1b211e" text-anchor="start">unit/tb_unit_quark.v</text>
-<text x="520" y="64" font-size="10.5" font-weight="400" fill="#5d6862" text-anchor="start">Quark + banco SRAM (con esperas)</text>
+<text x="520" y="64" font-size="10.5" font-weight="400" fill="#5d6862" text-anchor="start">Quark + banco de registros (con esperas)</text>
 <text x="800" y="64" font-size="10.5" font-weight="400" fill="#5d6862" text-anchor="start">ISS + aleatorio</text>
 <rect x="20" y="84" width="920" height="38" rx="4" fill="#fffdf6" stroke="#cfc9b8"/>
 <text x="34" y="108" font-size="12.5" font-weight="700" fill="#1b211e" text-anchor="start">unit-regfile</text>
 <text x="200" y="108" font-size="12.5" font-weight="700" fill="#b24d17" text-anchor="start">6</text>
 <text x="270" y="108" font-size="11" font-weight="400" fill="#1b211e" text-anchor="start">(DUT directo)</text>
-<text x="520" y="108" font-size="10.5" font-weight="400" fill="#5d6862" text-anchor="start">femto_regfile_sram + macro</text>
+<text x="520" y="108" font-size="10.5" font-weight="400" fill="#5d6862" text-anchor="start">femto_regfile (flip-flops)</text>
 <text x="800" y="108" font-size="10.5" font-weight="400" fill="#5d6862" text-anchor="start">datos escritos</text>
 <rect x="20" y="128" width="920" height="38" rx="4" fill="#fffdf6" stroke="#cfc9b8"/>
 <text x="34" y="152" font-size="12.5" font-weight="700" fill="#1b211e" text-anchor="start">unit-multidrop</text>

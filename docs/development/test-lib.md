@@ -24,7 +24,7 @@ Antes de este diseño, las pruebas usaban una biblioteca de Python (`test/lib/`:
 | `soc_bench.vh` | Banco del SoC completo: instancia el DUT y los modelos, define el escenario que se publica a cocotb y el volcado `.fst` |
 | `rvasm.vh` | Ensamblador RV32I en funciones y tareas Verilog, más la referencia aritmética (`ref_alu`, `ref_br`) |
 | `rviss.vh` | Simulador de referencia (ISS) con decodificación independiente de `rvasm.vh` |
-| `fw.vh` | Rutinas de firmware reutilizables (UART, eco, autotest de ISA) |
+| `fw.vh` | Rutinas de firmware reutilizables (UART, eco, autotest de ISA); define `MINI_BASE = 0x20000` y `STACK_TOP = 0x30080` |
 | `rng.vh` | Generador aleatorio determinista (xorshift32) |
 | `spi_bus_mon.v` | Observador pasivo del bus SPI multidrop |
 | `femto_TB_multidrop.v` | Banco del controlador `MappedSPIMultidrop` (nivel `unit-multidrop`) |
@@ -54,8 +54,8 @@ endmodule
 
 | Nivel | Módulo raíz | Fuentes del DUT |
 |---|---|---|
-| `unit-quark` | `femto_TB` (`unit/tb_unit_quark.v`) | `femtorv32_quark.v`, `femto_regfile_sram.v`, macro del banco de registros |
-| `unit-regfile` | `femto_regfile_sram` + `fst_dump` | `femto_regfile_sram.v`, macro |
+| `unit-quark` | `femto_TB` (`unit/tb_unit_quark.v`) | `femtorv32_quark.v`, `femto_regfile.v` |
+| `unit-regfile` | `femto_regfile` + `fst_dump` | `femto_regfile.v` |
 | `unit-multidrop` | `femto_TB` (`tb/femto_TB_multidrop.v`) | `MappedSPIMultidrop.v` + modelos |
 | `unit-uart` | `peripheral_uart` + `fst_dump` | `perip_uart.v`, `uart.v` |
 | `unit-ram` | `tb_ram` + `fst_dump` | `femto_miniram.v`, `femto_stackram.v` y sus macros |
@@ -212,7 +212,7 @@ Cada `test_*.py` define sus propias funciones auxiliares (no hay módulo compart
 |---|---|
 | `build(dut, tc, sub)` | Escribe `tc`/`sub` y da el pulso a `build` |
 | `boot(dut, seed, …)` | Arranca el reloj de 25 MHz, rellena el banco de registros con valores aleatorios (el silicio arranca con basura) y suelta el *reset* |
-| `reg(dut, i)` | Lee `uut.CPU.regfile.u_sram.mem[i]`; `x0` devuelve 0 |
+| `reg(dut, i)` | Lee `uut.CPU.regfile.mem[i]`; `x0` devuelve 0 |
 | `run_to_halt(dut, max)` | Avanza hasta que el PC llega al lazo de parada |
 | `uart_text(dut)`, `uart_errors(dut)` | Texto recibido por `umon` y errores de trama |
 | `flash_tx(dut)`, `ram_tx(dut)` | Transacciones de `smon` |

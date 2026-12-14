@@ -16,7 +16,7 @@
 <text x="34" y="184" font-size="11" fill="#5d6862">pulso en build</text>
 <text x="34" y="200" font-size="11" fill="#5d6862"></text>
 <text x="34" y="216" font-size="11" fill="#5d6862">OBSERVA</text>
-<text x="34" y="232" font-size="11" fill="#5d6862">registros  CPU.regfile.u_sram.mem</text>
+<text x="34" y="232" font-size="11" fill="#5d6862">registros  CPU.regfile.mem</text>
 <text x="34" y="248" font-size="11" fill="#5d6862">PC · state · TXD · LEDS</text>
 <text x="34" y="264" font-size="11" fill="#5d6862">umon.bytes · smon.* · ram0.mem</text>
 <text x="34" y="280" font-size="11" fill="#5d6862"></text>

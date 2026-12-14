@@ -21,12 +21,14 @@ Cada entrada indica de dónde sale la afirmación:
 | L3 | RAM | Los accesos de byte y media palabra no funcionan; solo `lw` y `sw` alineados | RTL y medido | Alta |
 | L4 | CPU | `ecall` y `ebreak` actúan como `mret`; no hay excepciones ni `fence` | Diseño | Media |
 | L5 | CPU | Direcciones truncadas a 24 bits | Diseño | Info |
-| L6 | CPU | Los registros (macro SRAM) arrancan sin valor definido | Diseño | Media |
+| L6 | CPU | Los registros (flip-flops sin *reset*) arrancan sin valor definido | Diseño | Media |
 | L7 | SoC | Las direcciones sin mapear hacen alias a la flash; escribir en la flash no hace nada | Diseño | Info |
 | L8 | Memorias | Requieren flash con QE activo y RAM con dirección de 3 bytes | Diseño | Media |
 | L9 | FPGA | Lazo combinacional: `nextpnr` necesita `--ignore-loops` | RTL | Media |
-| L10 | Pruebas | 7 de 164 pruebas fallan: seis por el defecto DEF-S3 del RTL y `REQ-05a` por usar un reloj de 24 MHz | Medido | Media |
-| L11 | ASIC | El `.v` del banco de registros sigue siendo un modelo escrito a mano y el `README` de `open_ram/macros/` está desactualizado | Medido | Baja |
+| L10 | Pruebas | En la última medición, 7 de 164 pruebas fallaban: seis por el defecto DEF-S3 del RTL y `REQ-05a` por usar un reloj de 24 MHz (medición anterior a los últimos cambios) | Medido | Media |
+| L11 | ASIC | Restos de la macro SRAM del banco de registros en `open_ram/`, `README` de `open_ram/macros/` obsoleto y falta el `src/config.stack_only.json` que cita `config.json` | RTL | Baja |
+| L12 | ASIC | La netlist `tt_um_femto.v` del repositorio solo instancia la macro de la RAM de pila: es anterior a la configuración actual con las dos RAM | RTL | Baja |
+| L13 | SoC | La mini RAM tiene 16 palabras reales: su ventana de 128 B repite la mitad baja | Diseño | Info |
 
 ## L1 · Velocidad de la UART (resuelta) {#l1}
 
@@ -59,7 +61,7 @@ Las pruebas `i06`, `f10`, `sb` y `sh` fallan por esto.
 
 ## L6 · Estado inicial indeterminado {#l6}
 
-El banco de registros es una SRAM y no se inicializa: `x1`–`x31` arrancan con contenido arbitrario. Inicialízalos al arrancar (lo hace `crt0.S`). El contador `cycles` sí se pone a cero con el *reset*.
+El banco de registros son flip-flops sin *reset* y no se inicializa: `x1`–`x31` arrancan con contenido arbitrario. Inicialízalos al arrancar (lo hace `crt0.S`). El contador `cycles` sí se pone a cero con el *reset*.
 
 ## L7 · Direcciones sin mapear {#l7}
 
@@ -83,14 +85,24 @@ La última ejecución completa (`make -k acceptance`) dio **157 de 164 pruebas s
 
 La constante de 208 ciclos por bit ya no existe: las pruebas usan 217. Desglose por nivel en [Verificación]({{ '/development/verificacion/' | relative_url }}).
 
+**Esas cifras son anteriores a los últimos cambios.** Desde entonces el autotest de ISA ya no hace accesos de byte ni de media palabra sobre la SPI RAM (esos grupos usan la mini RAM) y `test/tools/defects.py` ya no atribuye `e06` ni `req02` a DEF-S3. Hay que repetir `make -k acceptance` para saber el recuento actual.
+
 ## L11 · Macros SRAM: restos por limpiar {#l11}
 
-Las tres macros OpenRAM tienen ya `.v`, `.lef`, `.gds` y `.lib` en `open_ram/macros/`. Quedan dos detalles: el `.v` de `sky130_sram_32x32_1rw1r` es todavía el modelo funcional de sustitución escrito a mano, y `open_ram/macros/README.md` sigue diciendo que faltan el LEF, el GDS y el `.lib`. Detalles en [Flujo ASIC]({{ '/development/asic/' | relative_url }}#macro).
+Las dos macros OpenRAM en uso (pila y mini RAM) tienen ya `.v`, `.lef`, `.gds` y `.lib` en `open_ram/macros/`. El banco de registros dejó de ser una macro, pero quedan sus restos: `open_ram/sram_32x32_1rw1r_config.py` y los archivos `sky130_sram_32x32_1rw1r.*` de `open_ram/macros/`, que nada usa, y el `README.md` de esa carpeta, que sigue describiendo la macro y diciendo que faltan el LEF, el GDS y el `.lib`. Además, un comentario de `src/config.json` remite a `src/config.stack_only.json`, que no existe. Detalles en [Flujo ASIC]({{ '/development/asic/' | relative_url }}#macro).
+
+## L12 · Netlist desactualizada {#l12}
+
+`tt_um_femto.v` se genera con `make submission` y solo instancia la macro `sky130_sram_stack_32x32`: corresponde a una síntesis con `FEMTO_STACK`. `src/config.json` define ahora `FEMTO_MINI_STACK` (pila y mini RAM) y `info.yaml` lista también `femto_miniram.v`. Hasta regenerar la netlist, `make fpga-bit-gl` no refleja la configuración actual.
+
+## L13 · Mini RAM de 16 palabras {#l13}
+
+La macro `sky130_sram_miniram_32x32` tiene `num_words = 16`, aunque el decodificador reserva una ventana de 128 B. `femto_miniram` pasa solo `word_addr[3:0]`, así que `0x0002_0040` apunta a lo mismo que `0x0002_0000`. Un firmware que use más de 64 B de la mini RAM sobrescribe sus propios datos sin ningún aviso. La RAM de pila sí tiene las 32 palabras de su ventana.
 
 ## Qué falta por hacer {#pendiente}
 
-1. Sustituir el `.v` a mano del banco de registros por el que genera OpenRAM y actualizar el `README` de `macros/` (L11).
+1. Eliminar los restos de la macro del banco de registros, actualizar el `README` de `open_ram/macros/` y decidir qué hacer con `src/config.stack_only.json` (L11); regenerar `tt_um_femto.v` con la configuración actual (L12).
 2. Corregir DEF-S3 y decidir qué hacer con `REQ-05a` (L10).
 3. Añadir máscara de bytes y alineación en el controlador de RAM, o documentar de forma definitiva que solo se admiten palabras completas (L3).
-4. Mantener actualizados `test/results/` y el informe de la suite tras cada cambio del RTL.
+4. Repetir `make all -k` y actualizar [Verificación]({{ '/development/verificacion/' | relative_url }}) y `test/results/` tras los últimos cambios del RTL y de las pruebas, y mantenerlos al día en adelante.
 5. Validar en hardware, con la FPGA y con el silicio, la salida esperada de `hello.c`.

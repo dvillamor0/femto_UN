@@ -145,7 +145,7 @@ Los niveles `unit-*` cambian el módulo raíz, y con él las señales que mueve 
 
 | Nivel | Qué mueve cocotb | Cómo se comprueba |
 |---|---|---|
-| `unit-quark` | `clk`, `reset` (activo en bajo), `irq`; lee `halted`, `n_err` y `uut.regfile.u_sram.mem` | Buffer de resultados en `RES_BASE`; la tarea publica lo esperado con `addexp(v)` (`exp_a[]`) y cocotb lo lee con `check_results` |
+| `unit-quark` | `clk`, `reset` (activo en bajo), `irq`; lee `halted`, `n_err` y `uut.regfile.mem` | Buffer de resultados en `RES_BASE`; la tarea publica lo esperado con `addexp(v)` (`exp_a[]`) y cocotb lo lee con `check_results` |
 | `unit-regfile`, `unit-uart`, `unit-ram` | Los pines del DUT directamente | `assert` sobre las salidas; `fst_dump` guarda las ondas |
 | `unit-multidrop` | `flash_rstrb`, `ram_rd`, `ram_wr`, direcciones y datos | Dato leído y observaciones de `spi_bus_mon` |
 

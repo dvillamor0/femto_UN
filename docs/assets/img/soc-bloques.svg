@@ -10,7 +10,7 @@
 <!-- chip -->
 <rect x="60" y="36" width="610" height="388" rx="14" fill="#fbf9f3" stroke="#1b211e" stroke-width="2"/>
 <text x="80" y="396" font-size="14" font-weight="700" fill="#1b211e">tt_um_femto</text>
-<text x="80" y="414" font-size="11" fill="#5d6862">4×2 tiles · sky130A · reloj nominal 25 MHz</text>
+<text x="80" y="414" font-size="11" fill="#5d6862">8×2 tiles · sky130A · reloj nominal 25 MHz · + RAM de pila y mini RAM</text>
 <circle cx="648" cy="58" r="6" fill="none" stroke="#1b211e" stroke-width="1.5"/>
 <!-- CPU -->
 <rect x="86" y="170" width="170" height="130" rx="8" fill="#f6e1d0" stroke="#b24d17" stroke-width="2"/>

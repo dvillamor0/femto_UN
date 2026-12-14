@@ -21,13 +21,13 @@ lead: "Cómo se conectan la CPU, el controlador SPI y la UART dentro de femto.v,
 
 ## Decodificador de direcciones {#decodificador}
 
-El selector `cs` tiene 7 bits en codificación *one-hot* y se calcula con `mem_address[31:16]`. Las dos filas marcadas con (*) solo existen si se compila con `FEMTO_MINI_STACK` (pruebas y FPGA); el *tapeout* de 4×2 mosaicos **no** las incluye:
+El selector `cs` tiene 7 bits en codificación *one-hot* y se calcula con `mem_address[31:16]`. Las filas marcadas con (*) dependen de qué RAMs internas se compilen: la RAM de pila existe con `FEMTO_STACK` o `FEMTO_MINI_STACK`, y la mini RAM solo con `FEMTO_MINI_STACK`. El *tapeout* de 8×2 mosaicos (`VERILOG_DEFINES` de `src/config.json`), las pruebas y la FPGA usan `FEMTO_MINI_STACK`, es decir, ambas:
 
 | `mem_address[31:16]` | `cs` | Destino |
 |---|---|---|
 | `0x0000` | `7'b0000001` (`cs[0]`) | Flash |
 | `0x0001` | `7'b1000000` (`cs[6]`) | RAM SPI |
-| `0x0002` (*) | `7'b0000010` (`cs[1]`) | Mini RAM: 128 B en `0x0002_0000`–`0x0002_007F` |
+| `0x0002` (*) | `7'b0000010` (`cs[1]`) | Mini RAM: ventana de 128 B en `0x0002_0000`–`0x0002_007F` (16 palabras reales; la mitad alta repite la baja) |
 | `0x0003` (*) | `7'b0000100` (`cs[2]`) | RAM de pila: 128 B en `0x0003_0000`–`0x0003_007F` |
 | `0x0040` | `7'b0100000` (`cs[5]`) | UART |
 | `0x0002`/`0x0003` fuera de los 128 B (*) | `7'b0000000` | Nada: la lectura devuelve 0 |
@@ -39,9 +39,17 @@ Esa última fila es la causa de que las direcciones sin mapear devuelvan datos d
 **Nombres heredados.** En `femto.v`, la señal `RAM_rdata` transporta los datos de la **flash**, y `dpram_dout` los de la **RAM SPI**. Vienen de versiones anteriores del diseño; conviene tenerlo presente al leer el código.
 </div>
 
-## Mini RAM y RAM de pila (opcionales) {#miniram}
+## Mini RAM y RAM de pila {#miniram}
 
-Con `FEMTO_MINI_STACK`, `femto.v` instancia `femto_miniram` (variables `.data`/`.bss`) y `femto_stackram` (pila). Cada una envuelve una macro OpenRAM de 32 palabras × 32 bits (128 B) con **escritura por byte** y **sin estados de espera**: no aportan `rbusy` ni `wbusy`. Como la SPI RAM solo admite palabras completas (DEF-S3), son el único destino de datos donde `sb` y `sh` funcionan. Las generan `make ram` y `make ram-build` a partir de `open_ram/*.py` (véase [Flujo ASIC]({{ '/development/asic/' | relative_url }})).
+`femto.v` traduce `FEMTO_STACK` y `FEMTO_MINI_STACK` a dos símbolos internos, `FEMTO_HAS_STACK` y `FEMTO_HAS_MINI`, y con ellos instancia `femto_stackram` (pila) y `femto_miniram` (variables `.data`/`.bss`):
+
+| Define | RAM de pila | Mini RAM | Dónde se usa |
+|---|---|---|---|
+| `FEMTO_MINI_STACK` | Sí | Sí | *Tapeout* 8×2 actual, pruebas y FPGA |
+| `FEMTO_STACK` | Sí | No | Solo la pila (configuración de una síntesis anterior del 8×2) |
+| ninguno | No | No | Sin RAMs internas |
+
+Cada una envuelve una macro OpenRAM con **escritura por byte** y **sin estados de espera**: no aportan `rbusy` ni `wbusy`. La RAM de pila tiene 32 palabras × 32 bits (128 B). La mini RAM tiene **16 palabras** (`num_words = 16`): `femto_miniram` solo pasa `word_addr[3:0]` a la macro, así que la ventana de 128 B repite cada 64 B. Como la SPI RAM solo admite palabras completas (DEF-S3), son el único destino de datos donde `sb` y `sh` funcionan. Las generan `make ram` y `make ram-build` a partir de `open_ram/*.py` (véase [Flujo ASIC]({{ '/development/asic/' | relative_url }})).
 
 ## Multiplexor de lectura {#mux}
 

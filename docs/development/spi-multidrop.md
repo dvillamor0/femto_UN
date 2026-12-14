@@ -94,6 +94,18 @@ IO2 e IO3 se mantienen en 1 salvo cuando la flash los usa (WP# y HOLD# inactivos
 - `flash_rdata` y `ram_rdata` **comparten registro**: cada una es válida cuando su `busy` baja y hasta la siguiente petición. La CPU debe capturarla (el Quark guarda la instrucción en `instr`).
 - No hay máscara de bytes en la escritura de RAM: siempre se escriben 32 bits.
 
+## Variante para FPGA: flash en SPI de 1 bit {#fpga-1bit}
+
+Si se compila con `-DFPGA_FLASH_1BIT`, el controlador lee la flash igual que la RAM: **una sola línea** (IO0 sale, IO1 entra) y el comando `0x03`. Es lo que usa el `Makefile` de la FPGA por defecto (`FLASH_1BIT=1`); el chip de Tiny Tapeout siempre usa `0xEB`.
+
+| Fase | Ciclos de SCK | Contenido |
+|---|---|---|
+| `P_CMD` | 8 | comando `0x03` |
+| `P_ADDR` | 24 | dirección de 24 bits (`flash_word_address` con dos ceros a cada lado) |
+| `P_DATA` | 32 | palabra leída |
+
+En total son 64 ciclos de SCK por lectura de flash, como en una lectura de RAM. En esta variante IO2 e IO3 no se usan como líneas de datos. Véase [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }}#arranque).
+
 ## Estructura interna del módulo {#estructura}
 
 El RTL se organiza en tres bloques:

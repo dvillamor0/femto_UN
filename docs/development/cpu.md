@@ -1,7 +1,7 @@
 ---
 title: "CPU FemtoRV32 Quark"
 permalink: /development/cpu/
-lead: "El núcleo RV32I más pequeño de la familia FemtoRV32, tal como está en src/femtorv32_quark.v: interfaz, máquina de estados, banco de registros en SRAM, interrupciones y límites."
+lead: "El núcleo RV32I más pequeño de la familia FemtoRV32, tal como está en src/femtorv32_quark.v: interfaz, máquina de estados, banco de registros en flip-flops, interrupciones y límites."
 ---
 
 ## Resumen {#resumen}
@@ -12,7 +12,7 @@ lead: "El núcleo RV32I más pequeño de la familia FemtoRV32, tal como está en
 | Extensiones | Ninguna: sin M, sin C |
 | Ancho de dirección | `ADDR_WIDTH = 24` (parámetro del módulo) |
 | Dirección de *reset* | `RESET_ADDR = 0x0000_0000` |
-| Banco de registros | Macro SRAM `sky130_sram_32x32_1rw1r` a través de `femto_regfile_sram.v` |
+| Banco de registros | 32 × 32 bits en flip-flops (`femto_regfile.v`), con el protocolo de lectura de un ciclo que tenía la macro SRAM anterior |
 | Interrupciones | Una línea (`interrupt_request`), un nivel, con CSR `mstatus`, `mtvec`, `mepc`, `mcause` |
 | Accesos a memoria | Alineados; los de byte y media palabra se resuelven dentro de la CPU |
 | Desplazamientos | Un bit por ciclo: un desplazamiento de *s* posiciones tarda *s* + 5 ciclos |
@@ -40,12 +40,12 @@ Cinco estados *one-hot*; el valor numérico es el que devuelve `soc.state()` en 
 | Valor | Estado | Qué hace |
 |---|---|---|
 | 1 | `FETCH_INSTR` | Activa `mem_rstrb` con `mem_addr = PC` |
-| 2 | `WAIT_INSTR` | Espera a que `mem_rbusy` baje; captura `mem_rdata[31:2]` en `instr` y presenta a la SRAM las direcciones de `rs1` y `rs2` |
-| 4 | `READ_REGS` | Captura `rs1` y `rs2`, que la SRAM entrega a la vez |
+| 2 | `WAIT_INSTR` | Espera a que `mem_rbusy` baje; captura `mem_rdata[31:2]` en `instr` y presenta al banco de registros las direcciones de `rs1` y `rs2` |
+| 4 | `READ_REGS` | Captura `rs1` y `rs2`, que el banco entrega a la vez |
 | 8 | `EXECUTE` | Calcula el siguiente `PC`, atiende interrupciones y escribe CSR; en saltos y operaciones sencillas vuelve a `FETCH_INSTR` |
 | 16 | `WAIT_ALU_OR_MEM` | Para cargas, almacenamientos y desplazamientos: espera a `!mem_rbusy & !mem_wbusy & !aluBusy` |
 
-`READ_REGS` existe porque la macro SRAM tiene lectura **síncrona**: el dato no está disponible en el mismo ciclo en que se presenta la dirección. Es un ciclo más por instrucción que con un banco de flip-flops. Un código de estado inválido lleva a `FETCH_INSTR`.
+`READ_REGS` existe porque el banco registra las direcciones en el flanco que cierra `WAIT_INSTR` y entrega el dato en el ciclo siguiente. Ese era el protocolo de la macro SRAM de lectura **síncrona** que había antes; `femto_regfile.v` lo conserva para no cambiar el núcleo, y con él el ciclo adicional por instrucción. Con flip-flops, el dato ya no pasa a `X` al terminar el ciclo: se mantiene hasta la siguiente lectura. Un código de estado inválido lleva a `FETCH_INSTR`.
 
 Con memoria de latencia cero, las pruebas unitarias esperan estas latencias (`RF_EXTRA = 1` es ese ciclo adicional):
 
@@ -61,10 +61,10 @@ Con una carga o un almacenamiento sobre la RAM, cada acceso añade otros 640 cic
 
 ## Banco de registros y contador de ciclos {#registros}
 
-- Los 32 registros están en una macro OpenRAM de un puerto de lectura/escritura y otro de solo lectura. `rs1` sale por el puerto 1 y `rs2` por el puerto 0, de modo que se leen a la vez. `rd` se escribe una sola vez, al terminar la instrucción.
-- El banco **no se inicializa**: `x1`–`x31` arrancan con contenido arbitrario. `x0` no se almacena: el núcleo no escribe en él y lo lee como cero.
+- Los 32 registros son flip-flops (`femto_regfile.v`): una matriz de 32 palabras de 32 bits con dos lecturas a la vez (`rs1` y `rs2`) y una escritura. Las direcciones de lectura se guardan en 10 flip-flops (con *enable* `rd_en`) y los datos salen por lectura combinacional de la matriz. `rd` se escribe una sola vez, al terminar la instrucción.
+- El banco **no tiene *reset***: `x1`–`x31` arrancan con contenido arbitrario (un *reset* síncrono sobre 1024 flip-flops costaría área; solo en simulación con `BENCH` se ponen a 0). `x0` no se almacena: el núcleo no escribe en él y lo lee como cero.
 - El contador `cycles` es de **64 bits**, se pone a cero con el *reset* y sube en cada ciclo. `cycle` y `cycleh` leen sus dos mitades.
-- La macro tiene un modelo funcional de simulación y, para la FPGA, un sustituto en `config/`; véanse [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }}) y [Flujo ASIC]({{ '/development/asic/' | relative_url }}).
+- Al ser flip-flops, el banco se simula y se sintetiza tal cual, en ASIC y en FPGA; solo las RAM internas (mini RAM y RAM de pila) son macros. Véanse [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }}) y [Flujo ASIC]({{ '/development/asic/' | relative_url }}).
 
 ## Interrupciones y CSR {#interrupciones}
 
@@ -100,5 +100,5 @@ Cómo funciona:
 
 ## Ver también {#ver-tambien}
 
-La verificación del núcleo es la parte más sólida del proyecto: pruebas unitarias contra un simulador de referencia en Python, que incluyen una por familia de instrucciones y
+La verificación del núcleo es la parte más sólida del proyecto: pruebas unitarias contra un simulador de referencia (ISS) escrito en Verilog, que incluyen una por familia de instrucciones y
 programas aleatorios con y sin estados de espera. Véanse [Verificación]({{ '/development/verificacion/' | relative_url }}) y [Cómo crear tests]({{ '/development/crear-tests/' | relative_url }}).

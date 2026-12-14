@@ -3,13 +3,13 @@ title: "femto_UN"
 permalink: /
 home: true
 eyebrow: "Tiny Tapeout · sky130A"
-lead: "Un microcontrolador RISC-V sin memoria interna. Ejecuta el código desde una flash QSPI externa, guarda sus datos en una RAM SPI y se comunica por UART."
+lead: "Un microcontrolador RISC-V sin memoria de programa interna. Ejecuta el código desde una flash QSPI externa, guarda sus datos en una RAM SPI (más dos RAM internas muy pequeñas) y se comunica por UART."
 ---
 
 <div class="specs">
 <div class="spec"><b>RV32I</b><span>CPU FemtoRV32 Quark, sin extensiones M ni C</span></div>
 <div class="spec"><b>25 MHz</b><span>reloj nominal (también el de la FPGA de prueba)</span></div>
-<div class="spec"><b>4×2</b><span>tiles de Tiny Tapeout en sky130A</span></div>
+<div class="spec"><b>8×2</b><span>tiles de Tiny Tapeout en sky130A</span></div>
 <div class="spec"><b>QSPI + SPI</b><span>flash y RAM comparten un único bus de 4 líneas</span></div>
 <div class="spec"><b>UART 8N1</b><span>más un LED controlado por software</span></div>
 <div class="spec"><b>11 pines</b><span>usados de los 24 disponibles del proyecto</span></div>
@@ -19,7 +19,7 @@ lead: "Un microcontrolador RISC-V sin memoria interna. Ejecuta el código desde 
 
 **femto_UN** es la adaptación de [FemtoRV32 *Quark*](https://github.com/BrunoLevy/learn-fpga), el núcleo RV32I de Bruno Levy, a un
 proyecto de [Tiny Tapeout](https://tinytapeout.com) de la Universidad Nacional de Colombia. El chip no incluye memoria
-de programa ni de datos: todo pasa por un único controlador SPI que atiende dos dispositivos externos.
+de programa: el código y los datos principales pasan por un único controlador SPI que atiende dos dispositivos externos. Solo lleva dos macros SRAM pequeñas (mini RAM y RAM de pila) y un banco de registros de flip-flops.
 
 <figure class="figure">
 <img src="{{ '/assets/img/soc-bloques.svg' | relative_url }}" alt="Diagrama de bloques: la CPU Quark, un decodificador de direcciones, el controlador SPI multidrop con la flash y la RAM externas, y la UART con el USB-serial y el LED.">
@@ -27,7 +27,7 @@ de programa ni de datos: todo pasa por un único controlador SPI que atiende dos
 </figure>
 
 - El **código** vive en la flash y se lee en modo *Quad I/O* (`0xEB`), 32 bits por acceso.
-- Los **datos y la pila** viven en la RAM SPI, a partir de la dirección `0x0001_0000`.
+- Los **datos y la pila** viven en la RAM SPI, a partir de la dirección `0x0001_0000`. Dentro del chip hay además una **RAM de pila** (`0x0003_0000`, 128 B) y una **mini RAM** (`0x0002_0000`).
 - La **consola** es la UART (`0x0040_0000`); un bit de su registro de control enciende el LED.
 
 ## Cómo está organizada esta documentación {#organizacion}
@@ -60,11 +60,12 @@ Si buscas algo concreto:
 ## Estado actual {#estado}
 
 <div class="callout nota" markdown="1">
-**La UART ya sale a 115 200 baudios.** Desde la refactorización de `uart.v` en `main`, con `clk_freq = 25000000` cada bit dura **217 ciclos** (115 207 baudios, +0,006 %). Todo el banco de pruebas usa ya 217 ciclos por bit. La suite mide **157 de 164 pruebas superadas**; los siete fallos conocidos están en [UART]({{ '/development/uart/' | relative_url }}) y [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}).
+**La UART ya sale a 115 200 baudios.** Desde la refactorización de `uart.v` en `main`, con `clk_freq = 25000000` cada bit dura **217 ciclos** (115 207 baudios, +0,006 %). Todo el banco de pruebas usa ya 217 ciclos por bit. La última medición completa de la suite dio **157 de 164 pruebas superadas** (anterior a los últimos cambios del RTL y de las pruebas; véase [Verificación]({{ '/development/verificacion/' | relative_url }}#resultados)); los siete fallos conocidos de esa medición están en [UART]({{ '/development/uart/' | relative_url }}) y [Limitaciones conocidas]({{ '/development/limitaciones/' | relative_url }}).
 </div>
 
-- El controlador **multidrop** pasa sus 20 pruebas unitarias y el banco de registros SRAM sus 6. El **Quark** pasa 19 de 20: falla la que esperaba que `ecall`/`ebreak` fueran nulas (ahora actúan como `mret`).
-- La RAM solo admite accesos de palabra completa y alineados (`lw`/`sw`); los accesos de byte y media palabra fallan.
+- En la última medición completa, el controlador **multidrop** pasó sus 22 pruebas unitarias y el **Quark** las 29. Desde entonces el banco de registros pasó de macro SRAM a flip-flops y el autotest de ISA se reorganizó: esas cifras están pendientes de repetir (véase [Verificación]({{ '/development/verificacion/' | relative_url }}#resultados)).
+- La RAM SPI solo admite accesos de palabra completa y alineados (`lw`/`sw`); los accesos de byte y media palabra fallan. La mini RAM y la RAM de pila internas sí los admiten.
+- El *tapeout* es de **8×2 mosaicos** e incluye las dos macros SRAM internas (véase [Flujo ASIC]({{ '/development/asic/' | relative_url }}#macro)).
 - El flujo ASIC y el de FPGA están automatizados con `make` (véase [Flujo ASIC]({{ '/development/asic/' | relative_url }}) y [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }})).
 
 ## Créditos {#creditos}

@@ -82,12 +82,32 @@ Si la flash responde pero la CPU no avanza, revisa que la RAM esté conectada: l
 
 ## Con la FPGA Colorlight i9 {#fpga}
 
-La FPGA **no tiene memoria**: la flash y la RAM también son externas y se cablean a los pines indicados en `config/colorlight_i9.lpf`.
+El código se ejecuta desde la **flash W25Q64 de la propia placa** (el firmware va en `0x400000`, porque la flash también guarda el bitstream). La SPI RAM externa se cablea a los pines `ram_*` de `config/colorlight_i9.lpf`, y solo hace falta si el programa usa la RAM SPI: la FPGA incluye la mini RAM y la RAM de pila internas.
 
 ```bash
-make fpga-bit     # síntesis, colocación y rutado → build/fpga/top_fpga.bit
-make fpga-prog    # carga en SRAM (volátil)
-make fpga-flash   # graba en la flash de la placa (persistente)
+make fpga-bit                      # síntesis, colocación y rutado → build/fpga_rtl/top_fpga.bit
+make fpga-fw FW=test/firmware/hello.bin   # graba el firmware en la flash (0x400000)
+make fpga-prog                     # DESPUÉS: carga el bitstream en SRAM (volátil)
+make fpga-flash                    # o graba el bitstream en la flash (persistente)
 ```
+
+El orden importa: grabar la flash borra la SRAM de la FPGA. Las opciones (`FPGA_DEBUG`, `UART_SWAP`, `LED_ACTIVE_HIGH`, `FW_OFFSET`) y el diagnóstico con la baliza UART están en [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }}#debug).
+
+### Programas en ensamblador sin SPI RAM {#asm}
+
+`firmware/asm` contiene programas que usan la RAM de pila interna (`sp = 0x0003_0080`), con las cadenas en la flash. El primer `nop` de la dirección 0 es obligatorio (la primera lectura tras el *reset* se pierde).
+
+```bash
+make -C firmware/asm APP=calculator   # → calculator.bin   (también blink, hello_world_femto_UN, hello_irq, dino)
+make -C firmware/asm APP=calculator run   # graba el firmware y después carga el bitstream, en ese orden
+```
+
+| `APP` | Qué hace |
+|---|---|
+| `calculator` | Pide tres caracteres (`3*4`, `8/2`), hace eco y escribe el resultado en 4 dígitos; `/` divide (`x/0` da 65535) y otro operador multiplica |
+| `blink` | Parpadea el LED y manda por la UART `1` (encendido) o `0` (apagado) |
+| `hello_world_femto_UN` | Repite `Hello World from femto UN` |
+| `hello_irq` | Ejemplo de interrupción por `ui[3]` (pin `irq`, D1) |
+| `dino` | Juego del dinosaurio en la terminal (secuencias ANSI): el pulso en `irq` hace saltar al dino y enciende el LED; tras un choque, otro pulso reinicia. Usa la interrupción, la pila interna y `lbu` sobre la tabla de saltos en la flash |
 
 Los detalles del envoltorio y de los pines están en [Prototipo en FPGA]({{ '/development/fpga/' | relative_url }}).

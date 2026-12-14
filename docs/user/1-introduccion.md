@@ -8,7 +8,7 @@ lead: "Qué contiene el repositorio, cómo ve el programa la memoria y qué señ
 
 Tras el *reset* la CPU empieza a ejecutar en la dirección `0x0000_0000`, que corresponde a la **flash externa**. Cada
 instrucción se trae con una lectura QSPI de 32 bits. Los datos se guardan en una **RAM SPI externa** y la salida de texto
-va por una **UART**. No hay memoria de programa ni de datos dentro del chip.
+va por una **UART**. No hay memoria de programa dentro del chip; solo dos RAM pequeñas (mini RAM y RAM de pila, ventanas de 128 B).
 
 Dos consecuencias prácticas:
 
@@ -19,10 +19,11 @@ Dos consecuencias prácticas:
 ## Estructura del repositorio {#estructura}
 
 ```text
-src/            RTL del diseño (femto.v, femtorv32_quark.v, femto_regfile_sram.v, MappedSPIMultidrop.v, perip_uart.v, uart.v)
-open_ram/       Configuración de OpenRAM (3 macros) y open_ram/macros/ con las macros generadas (.v, .lef, .gds, .lib)
+src/            RTL del diseño (femto.v, femtorv32_quark.v, femto_regfile.v, femto_miniram.v, femto_stackram.v, MappedSPIMultidrop.v, perip_uart.v, uart.v)
+open_ram/       Configuración de OpenRAM (2 macros: mini RAM y RAM de pila) y open_ram/macros/ con las macros generadas (.v, .lef, .gds, .lib)
 test/           Suite de verificación: cocotb + banco Verilog en Icarus (tb/, unit/, integration/, functional/, e2e/, acceptance/)
 test/firmware/  crt0.S, link.ld, hello.c y su Makefile
+firmware/asm/   Programas de ejemplo en ensamblador para la FPGA (calculator, blink, dino, hello_world_femto_UN, ...)
 config/         Envoltorio y pines para la FPGA Colorlight i9 (top_fpga.v, colorlight_i9.lpf)
 docs/           Esta documentación y el datasheet de Tiny Tapeout (info.md)
 tt/             Herramientas de Tiny Tapeout (submódulo)
@@ -45,8 +46,8 @@ El decodificador mira solo `mem_address[31:16]`:
 |---|---|---|
 | `0x0000_0000` – `0x0000_FFFF` | Flash (código y constantes) | Se leen todos los anchos: `lb`, `lh`, `lw`, `lbu`, `lhu`. Escribir aquí no genera tráfico SPI. |
 | `0x0001_0000` – `0x0001_FFFF` | RAM SPI (datos y pila) | Solo `lw` y `sw` alineados. |
-| `0x0002_0000` – `0x0002_007F` | Mini RAM (128 B) | Solo con `FEMTO_MINI_STACK` (pruebas y FPGA; **no** en el *tapeout*). Admite `sb`, `sh` y `sw`. |
-| `0x0003_0000` – `0x0003_007F` | RAM de pila (128 B) | Igual que la anterior. Fuera de los 128 B, la lectura devuelve 0. |
+| `0x0002_0000` – `0x0002_007F` | Mini RAM | Macro OpenRAM interna (`FEMTO_MINI_STACK`: *tapeout*, pruebas y FPGA). Admite `sb`, `sh` y `sw`. Tiene **16 palabras reales (64 B)**: la mitad alta de la ventana de 128 B repite la baja. Fuera de la ventana, la lectura devuelve 0. |
+| `0x0003_0000` – `0x0003_007F` | RAM de pila (128 B) | Macro OpenRAM interna de 32 palabras. Admite `sb`, `sh` y `sw`. Fuera de los 128 B, la lectura devuelve 0. |
 | `0x0040_0000` – `0x0040_FFFF` | UART y LED | Registros en `+0x08` y `+0x10`. |
 | Cualquier otra | Alias de la flash | La dirección de flash se toma de los bits `[21:2]` (4 MiB). |
 
@@ -95,12 +96,13 @@ Definidos en `info.yaml`. Los demás pines del proyecto no se usan.
 ## Qué hay que saber antes de escribir firmware {#reglas}
 
 <div class="callout aviso" markdown="1">
-**Los registros arrancan con valores indeterminados.** El banco de registros del Quark es una SRAM sin *reset*; el código de arranque debe poner a cero
+**Los registros arrancan con valores indeterminados.** El banco de registros del Quark son flip-flops sin *reset*; el código de arranque debe poner a cero
 todo lo que vaya a usar antes de emplear la pila. `test/firmware/crt0.S` ya lo hace.
 </div>
 
-- **RAM: solo `lw` y `sw` alineados.** No uses `lb`, `lh`, `lbu`, `lhu`, `sb` ni `sh` sobre `0x0001_0000` y siguientes. Los tipos `char` y `short` en estructuras o
+- **SPI RAM: solo `lw` y `sw` alineados.** No uses `lb`, `lh`, `lbu`, `lhu`, `sb` ni `sh` sobre `0x0001_0000` y siguientes. Los tipos `char` y `short` en estructuras o
   arreglos globales están, por tanto, fuera de límites mientras vivan en la RAM. La causa está en [Bus SPI multidrop]({{ '/development/spi-multidrop/' | relative_url }}).
+- **Mini RAM y RAM de pila:** admiten todos los anchos y no tienen esperas. La pila puede vivir en la RAM de pila (`sp = 0x0003_0080`) y así el programa no necesita la SPI RAM; es lo que hacen los ejemplos de `firmware/asm`. La mini RAM tiene solo 16 palabras reales.
 - **Código y constantes en la flash.** Ahí sí funcionan todos los anchos, de modo que las cadenas de texto se leen sin problema con `lbu`.
 - **Sin multiplicación ni división por hardware.** El compilador las resuelve con rutinas de `libgcc` que cuestan decenas o cientos de instrucciones.
 - **`ecall` y `ebreak` se ejecutan como `mret`**: saltan a `mepc`. No los uses; no hay excepciones. `fence` no está soportada. El contador de ciclos se lee con `rdcycle` (`cycle`/`cycleh`).
