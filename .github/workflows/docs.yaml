@@ -2,6 +2,8 @@ name: docs
 
 on:
   push:
+    branches-ignore:
+      - gh_pages
   workflow_dispatch:
 
 jobs:
@@ -11,7 +13,26 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
+      - name: Fetch docs/info.md from gh_pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh_pages
+          path: gh_pages
+          sparse-checkout: docs/info.md
+          sparse-checkout-cone-mode: false
+
+      - name: Place docs/info.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f gh_pages/docs/info.md ]; then
+            echo "::error::docs/info.md no existe en la rama gh_pages (el datasheet de Tiny Tapeout se mantiene allí)."
+            exit 1
+          fi
+          mkdir -p docs
+          cp gh_pages/docs/info.md docs/info.md
+          rm -rf gh_pages
 
       - name: Build docs
         uses: TinyTapeout/tt-gds-action/docs@ttsky25b
